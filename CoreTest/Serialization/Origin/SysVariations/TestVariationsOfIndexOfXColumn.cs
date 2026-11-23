@@ -19,9 +19,10 @@ namespace Altaxo.Serialization.Origin.SysVariations
         [InlineData("OneBookOneSheetNineDoubleColumnsXAtA_Again.opju", 0)]
         public void ExpectIndexOfXColumn(string shortFileName, int expectedIndexOfXColumn)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "IndexOfXColumn", shortFileName);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "IndexOfXColumn", shortFileName);
             using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
+            Assert.Equal("4.3683", parser.FormatVersion);
 
             Assert.Single(parser.Books); // there is only one Book
             var book = parser.Books[0];

@@ -20,9 +20,10 @@ namespace Altaxo.Serialization.Origin.SysVariations
         [InlineData("OneBookOneSheetThreeDoubleColumns_TextNumeric_Numeric_Numeric.opju", ValueType.TextNumeric, ValueType.Numeric, ValueType.Numeric)]
         public void ExpectValueTypes(string shortFileName, ValueType expectedColumnType1, ValueType expectedColumnType2, ValueType expectedColumnType3)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "ValueType", shortFileName);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "ValueType", shortFileName);
             using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
+            Assert.Equal("4.3683", parser.FormatVersion);
 
             Assert.Single(parser.Books);
             var book = parser.Books[0];

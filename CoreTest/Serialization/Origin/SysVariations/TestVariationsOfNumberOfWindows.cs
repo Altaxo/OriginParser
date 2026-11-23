@@ -21,9 +21,10 @@ namespace Altaxo.Serialization.Origin.SysVariations
         [InlineData("TwoNotes.opju", 0, 0, 0, 2)]
         public void ExpectNumberOfWindows(string shortFileName, int expectedNumberOfWorksheets, int expectedNumberOfMatrices, int expectedNumberOfGraphs, int expectedNumberOfNotes)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "NumberOfWindows", shortFileName);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfWindows", shortFileName);
             using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
+            Assert.Equal("4.3683", parser.FormatVersion);
 
             // Worksheets 
             if (expectedNumberOfWorksheets > 0)

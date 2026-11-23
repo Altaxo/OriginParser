@@ -85,7 +85,9 @@ namespace Altaxo.Serialization.Origin
                 }
             }
             /// <inheritdoc/>
-            public int NextOffset => Offset + 2 + Payload.Length;
+            /// <remarks>For a plain record the end is the end of the payload. A record whose length byte does not count
+            /// its payload exactly overrides this, see <see cref="ParentRecord.NextOffset"/>.</remarks>
+            public virtual int NextOffset => Offset + 2 + Payload.Length;
 
             /// <summary>
             /// Dumps the content to the specified writer for debugging and for the AI.
@@ -178,6 +180,52 @@ namespace Altaxo.Serialization.Origin
         }
 
         /// <summary>
+        /// The envelope in front of a value block: the record that states the byte count of the encoded block behind it.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The observed envelope is the record <c>9B 18</c> or <c>9D 18</c>: its 24 byte payload starts with the constant
+        /// <c>18 00 00 00 00 00 00 00</c>, the eight bytes behind that constant are a little-endian byte count of the
+        /// encoded block, and the last eight bytes are of unknown meaning. Exactly one byte, always <c>0A</c>, separates
+        /// the envelope from the block, and the block starts with its kind byte <c>04</c> or <c>05</c>.
+        /// </para>
+        /// <para>
+        /// The announced count is what makes the block parsable without guessing: the scanner reads the block as one
+        /// record instead of resynchronizing inside it, where the value bytes are full of coincidental candidate records.
+        /// Element types whose envelope holds a filler instead of a count (text and single precision columns) never
+        /// become an envelope record, so their blocks stay unknown regions.
+        /// </para>
+        /// </remarks>
+        /// <param name="Offset">The byte offset of the tag from the beginning of the file.</param>
+        /// <param name="Tag">The tag of the record, <c>0x9B</c> or <c>0x9D</c>.</param>
+        /// <param name="Payload">The 24 bytes of the envelope.</param>
+        /// <param name="AnnouncedLength">The byte count of the encoded block stated by the envelope.</param>
+        [System.Diagnostics.DebuggerDisplay("{DebuggerDisplay,nq}")]
+        public sealed record ValueBlockEnvelopeRecord(int Offset, byte Tag, ReadOnlyMemory<byte> Payload, long AnnouncedLength) : TLVRecord(Offset, Tag, Payload)
+        {
+            /// <summary>Gets a one-line view of the announced block length for the debugger.</summary>
+            private string DebuggerDisplay => $"ENV Offs={Offset:X}, Tag={Tag:X2}, L={Payload.Length:X2}, Block={AnnouncedLength:X}";
+
+            /// <summary>The offset of the separating <c>0A</c> byte, i.e. the first byte behind the envelope.</summary>
+            public int SeparatorOffset => Offset + 2 + Payload.Length;
+
+            /// <summary>The offset of the first byte of the encoded block, i.e. the byte behind the separating <c>0A</c>.</summary>
+            public int BlockStart => SeparatorOffset + 1;
+
+            /// <summary>The offset directly behind the encoded block.</summary>
+            public int BlockEnd => BlockStart + (int)AnnouncedLength;
+
+            /// <summary>
+            /// Dumps the content to the specified writer.
+            /// </summary>
+            /// <param name="writer">The writer.</param>
+            public override void Dump(TextWriter writer)
+            {
+                writer.WriteLine($"{Offset:X8}: TLV Tag={Tag:X2} ValueBlockEnvelope AnnouncedLength={AnnouncedLength} Block={BlockStart:X8}..{BlockEnd:X8} Content={BitConverter.ToString(Payload.Span[..Payload.Length].ToArray()).Replace('-', ' ')}");
+            }
+        }
+
+        /// <summary>
         /// A window description record. In contrast to the other candidate records, its payload is not opaque: it
         /// itself consists of a name field followed by a run of child records and a trailing block.
         /// </summary>
@@ -214,20 +262,26 @@ namespace Altaxo.Serialization.Origin
         }
 
         /// <summary>
-        /// A parent record: a record whose content is a sub-header followed by a run of child records.
+        /// A parent record: a TLV record whose payload is a sub-header followed by a run of child records.
         /// </summary>
         /// <remarks>
         /// <para>
-        /// A parent record is framed differently from a plain candidate record: its length byte counts one byte more
-        /// than its content, so its content ends at <c>Offset + 1 + DeclaredLength</c> and not at
-        /// <c>Offset + 2 + DeclaredLength</c>. Reading such a record with the plain rule therefore shifts the byte
-        /// behind the record into the record and hides the start of the following record.
+        /// A parent record is a TLV record whose payload is not opaque: the payload is a short sub-header followed by
+        /// the bytes of the child records. The child records belong to this record, they are not entries of the record
+        /// list the scanner produces. The parent therefore covers the whole span of its content, which keeps that list
+        /// an exact partition of the body.
         /// </para>
         /// <para>
-        /// The content of a parent record starts with the byte count of a short sub-header, which is followed by the
-        /// child records. The child records themselves are ordinary candidate records and are kept in the flat record
-        /// list of the scanner; the <see cref="Children"/> of this record are the very same record objects. Only the
-        /// header of the parent is a record of its own, so that the record list stays an exact partition of the body.
+        /// A parent record is framed differently from a plain candidate record: its length byte counts one byte more
+        /// than its payload, so its content ends at <c>Offset + 1 + DeclaredLength</c> and not at
+        /// <c>Offset + 2 + DeclaredLength</c>. Reading such a record with the plain rule therefore shifts the byte
+        /// behind the record into the record and hides the start of the following record. That is why
+        /// <see cref="NextOffset"/> returns <see cref="ContentEnd"/> instead of the end of a plain record that has the
+        /// same length byte.
+        /// </para>
+        /// <para>
+        /// The sub-header is introduced by its own byte count, e.g. <c>03 00 00 01</c> for a three byte sub-header or
+        /// <c>01 10</c> for a one byte sub-header; the child records start immediately behind it.
         /// </para>
         /// <para>
         /// The window description is the named form of a parent record and is read by
@@ -236,29 +290,69 @@ namespace Altaxo.Serialization.Origin
         /// </remarks>
         /// <param name="Offset">The byte offset of the tag from the beginning of the file.</param>
         /// <param name="Tag">The tag of the record.</param>
+        /// <param name="Payload">The content of the record: the sub-header followed by the bytes of the child records.</param>
         /// <param name="SubHeader">The bytes between the length byte and the first child record; the first byte is the byte count of the sub-header.</param>
         /// <param name="ContentEnd">The offset directly behind the content of the parent record.</param>
         /// <param name="Children">The child records and the byte runs between them, in file order.</param>
         [System.Diagnostics.DebuggerDisplay("{DebuggerDisplay,nq}")]
-        public sealed record ParentRecord(int Offset, byte Tag, ReadOnlyMemory<byte> SubHeader, int ContentEnd, IReadOnlyList<IRecord> Children) : IRecord
+        public sealed record ParentRecord(int Offset, byte Tag, ReadOnlyMemory<byte> Payload, ReadOnlyMemory<byte> SubHeader, int ContentEnd, IReadOnlyList<IRecord> Children) : TLVRecord(Offset, Tag, Payload)
         {
             /// <summary>Gets a one-line view of the declared length and the child count for the debugger.</summary>
             private string DebuggerDisplay => $"PAR Offs={Offset:X}, Tag={Tag:X2}, L={DeclaredLength:X2}, End={ContentEnd:X}, Children={Children.Count}";
 
             /// <summary>The length the record declares in its length byte, which is one byte more than the length of its content.</summary>
-            public int DeclaredLength => ContentEnd - Offset - 1;
+            public int DeclaredLength => Payload.Length + 1;
+
+            /// <summary>The offset of the first child record, i.e. the offset directly behind the sub-header.</summary>
+            public int FirstChildOffset => Offset + 2 + SubHeader.Length;
 
             /// <inheritdoc/>
+            /// <remarks>The length byte of a parent record counts one byte more than its payload, so the record behind
+            /// the parent starts at the content end and not at the end of a plain record with the same length byte.</remarks>
+            public override int NextOffset => ContentEnd;
+
+            /// <summary>
+            /// Dumps the record and, indented below it, its child records to the specified writer.
+            /// </summary>
+            /// <param name="writer">The writer.</param>
+            public override void Dump(TextWriter writer)
+            {
+                writer.WriteLine($"{Offset:X8}: PARENT Tag={Tag:X2} DeclaredLength={DeclaredLength:X2} Content={Offset + 2:X8}..{ContentEnd:X8} SubHeader={BitConverter.ToString(SubHeader.Span[..Math.Min(8, SubHeader.Length)].ToArray()).Replace('-', ' ')} Children={Children.Count}");
+                foreach (var child in Children)
+                    DumpNested(writer, child, "          ");
+            }
+        }
+
+        /// <summary>
+        /// The header of a <see cref="ParentRecord"/> as it appears in the flattened record view built by
+        /// <see cref="FlattenRecords"/>. It covers the tag byte, the length byte and the sub-header, so it ends where the
+        /// first child record begins and the flattened view stays gapless.
+        /// </summary>
+        /// <remarks>
+        /// It is deliberately not a <see cref="TLVRecord"/>: the content of a parent record is not the payload of this
+        /// record, and the interpretation passes must not mistake the header of a parent record for an ordinary value.
+        /// </remarks>
+        /// <param name="Offset">The byte offset of the tag from the beginning of the file.</param>
+        /// <param name="Tag">The tag of the record.</param>
+        /// <param name="DeclaredLength">The length declared by the length byte of the parent record.</param>
+        /// <param name="SubHeader">The bytes between the length byte and the first child record.</param>
+        [System.Diagnostics.DebuggerDisplay("{DebuggerDisplay,nq}")]
+        public sealed record ParentHeaderRecord(int Offset, byte Tag, int DeclaredLength, ReadOnlyMemory<byte> SubHeader) : IRecord
+        {
+            /// <summary>Gets a one-line view of the declared length for the debugger.</summary>
+            private string DebuggerDisplay => $"PHDR Offs={Offset:X}, Tag={Tag:X2}, L={DeclaredLength:X2}, End={NextOffset:X}";
+
+            /// <inheritdoc/>
+            /// <remarks>The first child record of the parent follows directly behind the sub-header.</remarks>
             public int NextOffset => Offset + 2 + SubHeader.Length;
 
             /// <summary>
-            /// Dumps the content to the specified writer.
+            /// Dumps the record to the specified writer.
             /// </summary>
             /// <param name="writer">The writer.</param>
-            /// <remarks>The child records are not dumped here because they are records of the flat record list in their own right.</remarks>
             public void Dump(TextWriter writer)
             {
-                writer.WriteLine($"{Offset:X8}: PARENT Tag={Tag:X2} DeclaredLength={DeclaredLength:X2} Content={Offset + 2:X8}..{ContentEnd:X8} SubHeader={BitConverter.ToString(SubHeader.Span[..Math.Min(8, SubHeader.Length)].ToArray()).Replace('-', ' ')} Children={Children.Count}");
+                writer.WriteLine($"{Offset:X8}: PARENTHDR Tag={Tag:X2} DeclaredLength={DeclaredLength:X2} SubHeader={BitConverter.ToString(SubHeader.Span[..Math.Min(8, SubHeader.Length)].ToArray()).Replace('-', ' ')}");
             }
         }
 
@@ -312,12 +406,12 @@ namespace Altaxo.Serialization.Origin
 
         // ----- The scanner: partitioning the project bytes into records -----
         //
-        // The scanner runs in four steps:
+        // The scanner runs in three steps:
         //   1. the header line and the root header are read,
         //   2. the preview images and their index are registered before any byte scan runs, so that a gap can
         //      never end inside an image and image bytes can never be mistaken for candidate records,
-        //   3. the body is scanned for parent records with their child records, candidate value records, window descriptions and gaps,
-        //   4. the value blocks whose length their envelope states are merged into single records.
+        //   3. the body is scanned for parent records, candidate value records, value block envelopes together with
+        //      the block they announce, window descriptions and gaps.
         //
         // A boundary is proven only where the format states a length: in a value block envelope, in a window
         // description and in an image table entry. Everywhere else the boundaries come from resynchronization and
@@ -357,12 +451,14 @@ namespace Altaxo.Serialization.Origin
         /// <summary>The eight payload bytes every value block envelope starts with.</summary>
         private static ReadOnlySpan<byte> ValueBlockEnvelopePrefix => [0x18, 0, 0, 0, 0, 0, 0, 0];
 
-        /// <summary>The records built up by <see cref="ParseIntoRecords"/> in ascending offset order.</summary>
+        /// <summary>The top level records built up by <see cref="ParseIntoRecords"/> in ascending offset order.</summary>
+        /// <remarks>Only the records that stand on their own are collected here; the child records of a parent are held
+        /// by that parent and are not entries of this list.</remarks>
         private List<IRecord> _records = [];
 
         /// <summary>Reads the project header and partitions the body into records, indexed PNG images and unknown regions.</summary>
         /// <param name="originFile">The stream containing the project bytes.</param>
-        /// <returns>The body records in file order.</returns>
+        /// <returns>The body records in file order. The child records of a parent record are held by that record.</returns>
         /// <remarks>
         /// Record recognition and resynchronization are heuristic; unknown regions are scanner gaps, not necessarily
         /// native format blocks. The value block is the exception: its length is stated by its envelope, so it becomes
@@ -383,9 +479,50 @@ namespace Altaxo.Serialization.Origin
 
             ScanRecordStream(data, BodyOffset + 7);
 
-            MergeValueBlocks(data);
-
             return _records.AsReadOnly();
+        }
+
+        /// <summary>Builds the linear view of the record tree that the interpretation passes work on.</summary>
+        /// <param name="records">The records to flatten, in ascending offset order.</param>
+        /// <returns>Every record of the tree in file order, where a parent record is replaced by its header.</returns>
+        /// <remarks>
+        /// The interpretation passes locate a dataset by walking the records that follow one another, so they need the
+        /// child records of a parent in the same order as the bytes. In this view a parent contributes only its header,
+        /// that is the tag, the length byte and the sub-header, and its children follow it in place. The view is derived
+        /// from the record tree and is never used to decide a boundary.
+        /// </remarks>
+        private static IReadOnlyList<IRecord> FlattenRecords(IReadOnlyList<IRecord> records)
+        {
+            var flat = new List<IRecord>(records.Count);
+            AddFlattened(flat, records);
+            return flat;
+
+            static void AddFlattened(List<IRecord> flat, IReadOnlyList<IRecord> records)
+            {
+                foreach (var record in records)
+                {
+                    if (record is ParentRecord parent)
+                    {
+                        flat.Add(new ParentHeaderRecord(parent.Offset, parent.Tag, parent.DeclaredLength, parent.SubHeader));
+                        AddFlattened(flat, parent.Children);
+                    }
+                    else
+                        flat.Add(record);
+                }
+            }
+        }
+
+        /// <summary>Dumps a record nested inside another record, shifting every line of its output by the given indent.</summary>
+        private static void DumpNested(TextWriter writer, IRecord record, string indent)
+        {
+            var nested = new StringWriter();
+            record.Dump(nested);
+            foreach (var line in nested.ToString().Split('\n'))
+            {
+                var text = line.TrimEnd('\r');
+                if (text.Length > 0)
+                    writer.WriteLine(indent + text);
+            }
         }
 
         /// <summary>Reads the header line and the root header that follows it.</summary>
@@ -492,12 +629,11 @@ namespace Altaxo.Serialization.Origin
                 var scanEnd = low < _records.Count ? _records[low].Offset : data.Length;
 
                 // A parent record has to be recognized before the plain candidate scan: its length byte counts one byte
-                // more than its content, so the plain scan would swallow the first byte of the record behind it.
+                // more than its payload, so the plain scan would swallow the first byte of the record behind it. The
+                // child records stay inside the parent, the scan continues behind the content of the parent.
                 if (TryReadParentRecord(data, position, scanEnd, out var parentRecord))
                 {
                     AddRecord(parentRecord);
-                    foreach (var child in parentRecord.Children)
-                        AddRecord(child);
                     position = parentRecord.ContentEnd;
                     continue;
                 }
@@ -525,12 +661,12 @@ namespace Altaxo.Serialization.Origin
                             new ReadOnlyMemory<byte>(data, position, embeddedDatasetOffset - position)));
                         position = embeddedDatasetOffset;
                     }
-                    else if (TryReadValueBlockBehindEnvelope(data, low - 1, record, scanEnd, out int blockStart, out int blockEnd))
+                    else if (TryReadValueBlockEnvelope(data, record, scanEnd, out var envelope, out int blockStart, out int blockEnd))
                     {
                         // The envelope announces the byte count of the value block behind it. Consuming the block here
                         // keeps the scan from resynchronizing on coincidental candidate records inside the block, which
                         // would carry the scan over the record that follows the block.
-                        AddRecord(record);
+                        AddRecord(envelope);
                         AddRecord(new UnknownRegionRecord(record.NextOffset, 1, new ReadOnlyMemory<byte>(data, record.NextOffset, 1)));
                         AddRecord(new ValueBlockRecord(blockStart, new ReadOnlyMemory<byte>(data, blockStart, blockEnd - blockStart)));
                         position = blockEnd;
@@ -577,8 +713,6 @@ namespace Altaxo.Serialization.Origin
                 if (parentStartsHere)
                 {
                     AddRecord(parentRecord);
-                    foreach (var child in parentRecord.Children)
-                        AddRecord(child);
                     position = parentRecord.ContentEnd;
                 }
                 else if (windowStartsHere)
@@ -589,84 +723,63 @@ namespace Altaxo.Serialization.Origin
             }
         }
 
-        /// <summary>Merges every value block whose length its envelope states into a single <see cref="ValueBlockRecord"/>.</summary>
+        /// <summary>Checks whether the candidate record the scan just read is the envelope of a value block the scan can consume.</summary>
         /// <param name="data">The complete project bytes.</param>
-        /// <remarks>
-        /// The envelope of a value block is a 24 byte record whose payload holds the byte count of the encoded block
-        /// that follows it. Where that count is usable, the candidate records and gaps the scanner reported inside
-        /// the block are replaced by one block record, which gives the block a boundary of its own. The single byte
-        /// that separates the envelope from the block, and the bytes behind the block, stay unknown regions.
-        /// </remarks>
-        private void MergeValueBlocks(byte[] data)
-        {
-            var result = new List<IRecord>(_records.Count);
-            for (int index = 0; index < _records.Count; ++index)
-            {
-                if (!TryGetValueBlockSpan(index, data, out int blockStart, out int blockEnd, out int lastIndex))
-                {
-                    result.Add(_records[index]);
-                    continue;
-                }
-
-                result.Add(_records[index]);
-                if (_records[index + 1].Offset < blockStart)
-                    result.Add(NewRegion(data, _records[index + 1].Offset, blockStart));
-                result.Add(new ValueBlockRecord(blockStart, new ReadOnlyMemory<byte>(data, blockStart, blockEnd - blockStart)));
-                if (_records[lastIndex].NextOffset > blockEnd)
-                    result.Add(NewRegion(data, blockEnd, _records[lastIndex].NextOffset));
-                index = lastIndex;
-            }
-            _records = result;
-        }
-
-        /// <summary>Checks whether the record at the given index is the envelope of a value block of known length.</summary>
-        /// <param name="envelopeIndex">The index of the candidate envelope record.</param>
-        /// <param name="data">The complete project bytes.</param>
+        /// <param name="candidate">The candidate record the scan read at the current position.</param>
+        /// <param name="endOffset">The exclusive end of the area the block is allowed to occupy.</param>
+        /// <param name="envelope">The envelope record, when the candidate is one.</param>
         /// <param name="blockStart">The offset of the first byte of the encoded block.</param>
         /// <param name="blockEnd">The offset directly behind the encoded block.</param>
-        /// <param name="lastIndex">The index of the last record the scanner reported inside the block.</param>
-        /// <returns><see langword="true"/> if the length the envelope states is supported by the records around it.</returns>
+        /// <returns><see langword="true"/> if the candidate is an envelope and the length it states bounds a block.</returns>
         /// <remarks>
-        /// The length field is unusable for the element types that do not announce their element width in front of
-        /// the envelope; the envelopes of text and single precision columns hold a filler instead of a length there
-        /// and are rejected by the range check of the length. The check that no record inside the block starts
-        /// another dataset keeps a wrong length from swallowing the records of the following dataset.
+        /// The envelope needs no help from the records around it: the record itself states the byte count of the block
+        /// behind it, and that is what gives the block a boundary the scan can rely on. Nothing has to be reconstructed
+        /// afterwards, because the scan consumes the block as soon as it reaches its envelope.
         /// </remarks>
-        private bool TryGetValueBlockSpan(int envelopeIndex, byte[] data, out int blockStart, out int blockEnd, out int lastIndex)
+        private static bool TryReadValueBlockEnvelope(byte[] data, TLVRecord candidate, int endOffset, [NotNullWhen(true)] out ValueBlockEnvelopeRecord? envelope, out int blockStart, out int blockEnd)
         {
-            blockStart = blockEnd = lastIndex = 0;
-            if (_records[envelopeIndex] is not TLVRecord envelope ||
-                envelopeIndex == 0 || envelopeIndex + 1 >= _records.Count ||
-                _records[envelopeIndex - 1] is not TLVRecord descriptor || !IsWorksheetDatasetDescriptor(descriptor) ||
-                descriptor.NextOffset != envelope.Offset || _records[envelopeIndex + 1].Offset != envelope.NextOffset ||
-                !TryGetValueBlockSpan(data, envelope, data.Length, out blockStart, out blockEnd))
+            envelope = null;
+            blockStart = blockEnd = 0;
+            if (!IsValueBlockEnvelope(candidate, out long announcedLength) ||
+                !TryGetValueBlockSpan(data, candidate, announcedLength, endOffset, out blockStart, out blockEnd))
                 return false;
 
-            // The block has to be covered by candidate records and gaps only. An image, an image table or a window
-            // description inside the announced range means that the announced length cannot be trusted.
-            lastIndex = envelopeIndex + 1;
-            int position = _records[lastIndex].Offset;
-            while (true)
-            {
-                if (lastIndex >= _records.Count)
-                    return false;
-                var record = _records[lastIndex];
-                if (record is ImageTable or PngRecord || record is not (TLVRecord or UnknownRegionRecord or ParentRecord) ||
-                    record.Offset > position || record.NextOffset <= position)
-                    return false;
-                if (record is TLVRecord inner && HasWorksheetDatasetHeader(data, inner.Offset))
-                    return false;
-
-                position = record.NextOffset;
-                if (position >= blockEnd)
-                    return true;
-                ++lastIndex;
-            }
+            envelope = new ValueBlockEnvelopeRecord(candidate.Offset, candidate.Tag, candidate.Payload, announcedLength);
+            return true;
         }
 
-        /// <summary>Checks whether the value block behind the given envelope announces a usable byte count.</summary>
+        /// <summary>Tells whether a record has the shape of a value block envelope, and reads the byte count it announces.</summary>
+        /// <param name="candidate">The candidate record.</param>
+        /// <param name="announcedLength">The byte count of the encoded block stated by the envelope.</param>
+        /// <returns><see langword="true"/> if the record is an envelope that states a usable byte count.</returns>
+        /// <remarks>
+        /// The announced count is a filler for the element types that do not state their element width in front of the
+        /// envelope: the envelopes of text and single precision columns hold <c>22 22 22 22 22 22 22 22</c> there, which
+        /// the range check rejects. The blocks of those columns cannot be bounded this way and stay unknown regions.
+        /// </remarks>
+        private static bool IsValueBlockEnvelope(TLVRecord candidate, out long announcedLength)
+        {
+            announcedLength = 0;
+            if (!HasValueBlockEnvelopeShape(candidate))
+                return false;
+
+            ulong length = BinaryPrimitives.ReadUInt64LittleEndian(candidate.Payload.Span.Slice(8, 8));
+            if (length is < 4 or > 1_000_000)
+                return false;
+
+            announcedLength = (long)length;
+            return true;
+        }
+
+        /// <summary>Tells whether a record has the shape of a value block envelope, no matter whether its byte count is usable.</summary>
+        private static bool HasValueBlockEnvelopeShape(TLVRecord candidate) =>
+            (candidate.Tag == 0x9b || candidate.Tag == 0x9d) && candidate.Payload.Length == 24 &&
+            candidate.Payload.Span[..8].SequenceEqual(ValueBlockEnvelopePrefix);
+
+        /// <summary>Checks whether the block announced by an envelope is supported by the bytes around it.</summary>
         /// <param name="data">The complete project bytes.</param>
         /// <param name="envelope">The candidate envelope record.</param>
+        /// <param name="announcedLength">The byte count stated by the envelope.</param>
         /// <param name="endOffset">The exclusive end of the area the block is allowed to occupy.</param>
         /// <param name="blockStart">The offset of the first byte of the encoded block.</param>
         /// <param name="blockEnd">The offset directly behind the encoded block.</param>
@@ -676,23 +789,16 @@ namespace Altaxo.Serialization.Origin
         /// end on a byte that starts the following structure. A wrong length must not swallow the records of the
         /// following dataset, so the announced range is rejected as soon as it holds a worksheet dataset header.
         /// </remarks>
-        private static bool TryGetValueBlockSpan(byte[] data, TLVRecord envelope, int endOffset, out int blockStart, out int blockEnd)
+        private static bool TryGetValueBlockSpan(byte[] data, TLVRecord envelope, long announcedLength, int endOffset, out int blockStart, out int blockEnd)
         {
             blockStart = blockEnd = 0;
-            if ((envelope.Tag != 0x9b && envelope.Tag != 0x9d) || envelope.Payload.Length != 24 ||
-                !envelope.Payload.Span[..8].SequenceEqual(ValueBlockEnvelopePrefix))
-                return false;
-
-            ulong length = BinaryPrimitives.ReadUInt64LittleEndian(envelope.Payload.Span.Slice(8, 8));
-            if (length is < 4 or > 1_000_000)
-                return false;
 
             // The envelope payload is closed by a 0x0a byte; the block itself starts with its kind byte.
             blockStart = envelope.NextOffset + 1;
             if (blockStart >= data.Length || data[envelope.NextOffset] != 0x0a || data[blockStart] is not (0x04 or 0x05))
                 return false;
 
-            blockEnd = blockStart + (int)length;
+            blockEnd = blockStart + (int)announcedLength;
             if (blockEnd >= data.Length || blockEnd > endOffset || data[blockEnd] is not (0x00 or 0x02))
                 return false;
 
@@ -702,33 +808,6 @@ namespace Altaxo.Serialization.Origin
 
             return true;
         }
-
-        /// <summary>Checks whether the candidate record the scan just read is the envelope of a value block the scan can consume.</summary>
-        /// <param name="data">The complete project bytes.</param>
-        /// <param name="previousIndex">The index of the record the scan read before the envelope, or -1.</param>
-        /// <param name="envelope">The candidate envelope record.</param>
-        /// <param name="endOffset">The exclusive end of the area the block is allowed to occupy.</param>
-        /// <param name="blockStart">The offset of the first byte of the encoded block.</param>
-        /// <param name="blockEnd">The offset directly behind the encoded block.</param>
-        /// <returns><see langword="true"/> if the envelope belongs to a dataset and its block can be consumed.</returns>
-        /// <remarks>
-        /// An envelope belongs to the dataset whose short descriptor sits directly in front of it. The record list is
-        /// kept in offset order, so the record in front of the envelope is the record at <paramref name="previousIndex"/>,
-        /// which the scan determines while it looks for the next known boundary.
-        /// </remarks>
-        private bool TryReadValueBlockBehindEnvelope(byte[] data, int previousIndex, TLVRecord envelope, int endOffset, out int blockStart, out int blockEnd)
-        {
-            blockStart = blockEnd = 0;
-            if (previousIndex < 0 || _records[previousIndex] is not TLVRecord descriptor || !IsWorksheetDatasetDescriptor(descriptor) ||
-                descriptor.NextOffset != envelope.Offset)
-                return false;
-
-            return TryGetValueBlockSpan(data, envelope, endOffset, out blockStart, out blockEnd);
-        }
-
-        /// <summary>Creates an unknown region covering the half-open byte range.</summary>
-        private static UnknownRegionRecord NewRegion(byte[] data, int start, int endExclusive)
-            => new(start, endExclusive - start, new ReadOnlyMemory<byte>(data, start, endExclusive - start));
 
         /// <summary>
         /// Searches a candidate record for the start of a worksheet dataset that the scanner swallowed.
@@ -788,8 +867,7 @@ namespace Altaxo.Serialization.Origin
             if (!TryReadTLVRecord(data, nameRecord.NextOffset, MaxTLVLength, out var descriptor) ||
                 !IsWorksheetDatasetDescriptor(descriptor) ||
                 !TryReadTLVRecord(data, descriptor.NextOffset, MaxTLVLength, out var envelope) ||
-                envelope.Tag is not (0x9b or 0x9d) || envelope.Payload.Length != 24 ||
-                !envelope.Payload.Span[..8].SequenceEqual(new byte[] { 0x18, 0, 0, 0, 0, 0, 0, 0 }) ||
+                !HasValueBlockEnvelopeShape(envelope) ||
                 envelope.NextOffset > data.Length - 2 || data[envelope.NextOffset] != 0x0a ||
                 data[envelope.NextOffset + 1] is not (0x04 or 0x05))
                 return false;
@@ -1136,7 +1214,8 @@ namespace Altaxo.Serialization.Origin
                 children.Add(new UnknownRegionRecord(gapStart, position - gapStart, new ReadOnlyMemory<byte>(data, gapStart, position - gapStart)));
             }
 
-            record = new ParentRecord(offset, data[offset], new ReadOnlyMemory<byte>(data, offset + 2, firstChild - (offset + 2)), contentEnd, children.AsReadOnly());
+            record = new ParentRecord(offset, data[offset], new ReadOnlyMemory<byte>(data, offset + 2, contentEnd - (offset + 2)),
+                new ReadOnlyMemory<byte>(data, offset + 2, firstChild - (offset + 2)), contentEnd, children.AsReadOnly());
             return true;
         }
 

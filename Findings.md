@@ -293,10 +293,17 @@ That is why `MaxParentLength` stays at `0x7F`.
 `TryReadWindowRecord` (see the next section), because a window description counts its content exactly.
 `ScanRecordStream` tries the parent rule *before* the plain candidate rule, and the start of a parent is also
 a resynchronization point for gap loops, so a parent is never swallowed by a plain record that merely starts
-inside its content. `ParentRecord` occupies only the header and the sub-header while `ContentEnd` marks the
-true end: the children stay entries of the flat `Records` list, which keeps that list an exact partition of
-the body. Passes that reconstruct bytes across a parent header read the tag, the length byte and the
-sub-header bytes through `TryCopyRecordBytes`.
+inside its content. `ParentRecord` derives from `TLVRecord`: its payload is the whole content, i.e. the
+sub-header followed by the bytes of the child records, and its `NextOffset` is `ContentEnd` rather than the end
+of a plain record with the same length byte. The children are held by the parent in `Children` and are *not*
+entries of the top level `Records` list, which therefore stays an exact partition of the body.
+
+**Two views:** the interpretation passes locate a dataset by walking the records that follow one another, so
+they need the children in byte order at the place of their parent. `FlattenRecords` derives that linear view
+from the record tree: a parent contributes a `ParentHeaderRecord` — the tag, the length byte and the sub-header,
+ending where the first child begins — followed by its children. The header is deliberately not a `TLVRecord`, so
+a pass cannot mistake it for an ordinary value, and `TryCopyRecordBytes` re-adds its tag, length byte and
+sub-header bytes from it. The flat view is derived and is never used to decide a boundary.
 
 ---
 
@@ -447,15 +454,36 @@ that file holds only the two entries `81 01 01 80` in `Mömmern\Döra` and `85` 
 the name `Lenja`, the long name `Kassel` or the note text occurs anywhere in the file, neither in UTF-8
 nor in UTF-16. A notes entry can therefore be read as evidence that a notes window exists.
 
+**The folder structure itself is stored here, and only here:** every folder entry except the invisible
+root entry names a folder, and the path of a folder is the path of its parent joined with the entry name
+by a backslash. The root entry carries the project name (`TwoFoldersTwoSubfoldersOneSubfolder` with the
+name length `0x24` including the NUL in the fixture of the same name) and is not part of any path. The
+names are UTF-8, NUL-terminated (`4D C3 BC 6E 63 68 65 6E` is `München`). A folder is written even when
+it holds nothing: the root of that fixture has `fileCount = 0` (the byte `00` at `0x1B0`) and
+`folderCount = 2` (the byte `04` at `0x1B1`), so a folder without any window survives only in the tree.
+
+The `SysVariations\NumberOfFolders` fixtures vary nothing but the folder structure, and their folder
+counts are 0, 1, 2, 3 and 5: `NoFolder.opju` holds no folder entry at all, `OneFolder.opju` only
+`Überlingen`, `TwoFolders.opju` `München` and `Überlingen`, `TwoFoldersOneSubfolder.opju` adds the
+sub folder `München\Äsund`, and `TwoFoldersTwoSubfoldersOneSubfolder.opju` holds `München`,
+`München\Äsund`, `München\Äsund\Öhren`, `Überlingen` and `Überlingen\Ößburg`. The tree block of the last
+file starts at `0x12D` with the native length 515, so it ends at `0x32C`; the root entry starts at
+`0x135` and the last folder entry ends at `0x32A`, leaving the two zero bytes the acceptance test
+tolerates. None of these files holds a window, which shows that the tree block and its folder entries are
+written independently of the windows they would list.
+
 **Parser:** `TryReadFolder` parses the generic entry framing, so an entry of an unknown form is skipped
 rather than rejecting the whole tree; only the entries of a known form contribute an ordinal or a notes
-path. `TryReadProjectTree` locates the block and accepts it only when it parses without leftovers and
-lists every window exactly once - a notes entry counts as a listed window only when a notes window was
+path, and every folder entry contributes its path. `TryReadProjectTree` locates the block and accepts it
+only when it parses without leftovers and lists every window exactly once - a notes entry counts as a
+listed window only when a notes window was
 actually recognized, and the tree is rejected as a whole when the free ordinals are not exactly the
 positions of the notes windows. As a safety net for a notes window that escapes recognition, the block is
 then read a second time with the notes entries ignored, which keeps the folders of the other windows
 readable; no file of the corpus needs that second pass. `ApplyWindowFolders` applies a path to the book,
-matrix or graph whose name is unique among the window candidates and among the modeled windows.
+matrix or graph whose name is unique among the window candidates and among the modeled windows, and it
+reports every folder path of the accepted tree in `Folders` - a project that holds no window at all
+therefore still yields its folder structure.
 
 ---
 
@@ -589,35 +617,98 @@ records of the block.
 
 ## The byte count of a value block is stated by the record in front of it
 
-**Where:** the payload of the record with tag `0x9B` or `0x9D` that sits directly behind the worksheet
-dataset descriptor, i.e. the record the parser calls the envelope of the value block.
+**Where:** the record with tag `0x9B` or `0x9D` directly in front of an encoded value block. Most of them sit
+behind the worksheet dataset descriptor, but the envelope does not depend on that: the envelope at `0x11F` of
+`SysVariations/NumberOfWindows/OneEmptyWorksheet_OneMatrix.opju` follows the record `90 02 CA 50` at `0x11B`,
+which is the last child of the parent description at `0xE5`.
 
 **Shape:** the payload of that envelope is always 24 bytes. Its first eight bytes are the constant
 `18 00 00 00 00 00 00 00`, and the next eight bytes are a little-endian 64-bit count of the encoded
 value bytes that follow. In `OneBookOneSheetOneDoubleColumnWith7Numbers.opju` the envelope at `0x119`
 announces `41 00 00 00 00 00 00 00`, which is 65: the block starts at `0x134` with the kind byte `05`
 and ends at `0x175`, where the byte `02` begins the region behind the block. The eight bytes behind the
-count are not the length and their meaning is still unknown.
+count are not a length; what they are is described in the next section.
 
 Between the envelope and the block there is exactly one byte, always `0A`. The block itself starts with
-its kind byte `04` or `05`, and the byte directly behind a block of the announced length is `00` or `02`.
+its kind byte `04` or `05`, and the byte directly behind a block of the announced length is `00` or `02`;
+the next section shows that this byte is the length of a second block.
 
 The length field is only filled in for the element types that announce their element width in front of
 the envelope. The envelopes of text columns and of single precision columns hold a filler instead, so
 the blocks of those columns cannot be bounded this way and stay unknown regions.
 
-**Parser:** `ScanRecordStream` consumes the block while it scans. Where `TryReadValueBlockBehindEnvelope`
-confirms an announced length — the envelope must sit directly behind a worksheet dataset descriptor, the
-separating byte must be `0A`, the first byte of the block must be `04` or `05`, and the byte behind the block
-must be `00` or `02` — the scan emits the envelope, a one-byte unknown region for the separating `0A`, and a
-single `ValueBlockRecord`, and continues at the end of the block. Doing this during the scan is necessary and
-not merely cosmetic: a block of value bytes is full of coincidental candidate records, and a resynchronization
-loop inside a block steps over the record behind it, which is the parent description of the next dataset.
+**Parser:** `ScanRecordStream` consumes the block while it scans. `TryReadValueBlockEnvelope` recognizes the
+envelope from the record itself — tag `0x9B` or `0x9D`, 24 payload bytes starting with `18 00 00 00 00 00 00 00`,
+and a stated count in a plausible range — and `TryGetValueBlockSpan` confirms it against the bytes around it:
+the separating byte must be `0A`, the first byte of the block must be `04` or `05`, the byte behind the block
+must be `00` or `02`, and the announced range must not hold the header of another dataset. Where both agree, the
+scan emits a `ValueBlockEnvelopeRecord` that carries the announced count and the block range, a one-byte unknown
+region for the separating `0A`, and a single `ValueBlockRecord`, and continues at the end of the block. Doing
+this during the scan is necessary and not merely cosmetic: a block of value bytes is full of coincidental
+candidate records, and a resynchronization loop inside a block steps over the record behind it, which is the
+parent description of the next dataset.
 
-`MergeValueBlocks` still runs after the record scan as a safety net for the blocks the scan did not bound. It
-applies the same checks (`TryGetValueBlockSpan`) and additionally rejects an announced range that holds an
-image, an image table, a window description or the header of another dataset; where it matches, the candidate
-records and gaps the scanner reported inside the block are replaced by one `ValueBlockRecord`. That record has
-a boundary of its own, so the byte reconstruction in `TryCopyRecordBytes` re-adds no TLV framing for it, and
-the scanner no longer invents TLV records out of value bytes: the spurious `TLV Tag=86` that used to start in
-the middle of the block above is gone.
+No second pass over the record list is needed any more. The envelope states the boundary, so the scan applies it
+where it reaches the envelope, and a separate merge step would only be able to guess which of the candidate
+records the scanner invented inside a block belong to it. Requiring a worksheet dataset descriptor in front of
+the envelope, as an earlier version did, hid that: it bounded the blocks of worksheets only and left the block
+above as one unknown region `0A 05 F1 1A E2 35 65 00 …`. Without that precondition the corpus gains three
+bounded blocks of six bytes each, in `NumberOfWindows/OneEmptyWorksheet_OneMatrix.opju`,
+`NumberOfWindows/OneEmptyWorksheet_OneMatrixOneWorksheet.opju` and
+`NumberOfWindows/OneEmptyWorksheet_OneMatrixOneWorksheetOneNote.opju`, and no already bounded block of the
+corpus changes its bounds. The record has a boundary of its own, so the byte reconstruction in
+`TryCopyRecordBytes` re-adds no TLV framing for it, and the scanner no longer invents TLV records out of value
+bytes: the spurious `TLV Tag=86` that used to start in the middle of the block of
+`OneBookOneSheetOneDoubleColumnWith7Numbers.opju` is gone.
+
+---
+
+## The announced count bounds the first block, and a second, length prefixed block follows it
+
+**Where:** behind every record that states a byte count in front of a byte block. In the corpus these are the
+value block envelopes of tag `0x9B` and `0x9D` (239 and 151 of them state a count) and the record of tag `0x95`
+whose payload has exactly the same envelope shape (21 of them, all stating a count).
+
+**Shape:** the announced little-endian 64-bit count is the byte length of the first block behind the record,
+not counting the single separating `0A`. The byte directly behind that block is itself a length byte `L`, and
+the `L` bytes behind it form a second block. Behind the second block comes one byte and then a run of zero
+bytes up to the next record. All of it holds for every one of the 411 envelopes that state a count:
+
+1. between record and block there is exactly one byte, always `0A` (411 of 411);
+2. the block starts with its kind byte, `04` for tag `0x95` and `05` for tags `0x9B` and `0x9D` (411 of 411);
+3. the announced count is exactly the byte length of that block (411 of 411);
+4. the length byte behind the block is `0x41` (65) in 16, `0x44` (68) in 2 and `0x57` (87) in 3 cases for tag
+   `0x95`, always `0x02` for tag `0x9B`, and always `0x00` for tag `0x9D`, which means no second block at all;
+5. the byte behind the second block is `0A` for tags `0x95` and `0x9B` (21 and 239 cases) but `00` for tag
+   `0x9D` (151 cases) - the only deviation from the pattern. The zero run behind it is three bytes long and is
+   followed by the tag byte of the next record (254 cases), or eight bytes long and closed by `0A 00` directly
+   in front of the window description of the sheet (157 cases).
+
+**Example:** in `SysVariations/NumberOfBooks/OneBookOneSheetTwoColumns.opju` the envelope `95 18` at `0x118`
+announces `1C 00 00 00 00 00 00 00` = 28. The separating `0A` is at `0x132`, the block runs from `0x133` to
+`0x14E` (`04 20 00 00 1A F0 3F … 05 34 00 CE FA`), the length byte `0x41` = 65 is at `0x14F`, the second block
+runs from `0x150` to `0x190`, `0x191` is `0A`, `0x192`..`0x194` are zero, and the parent description of the
+next dataset starts at `0x195`.
+
+**What the second block holds:** for tag `0x9B` it is always the two bytes `01 00`, for tag `0x9D` it is empty,
+and for tag `0x95` it always starts with `01 23`, the name `_MSER_STRINGS_PSET`, and the strings of the sheet.
+The record of tag `0x95` is not a column record: all 21 of them sit directly behind the parent description
+whose name record holds the sheet name (`Book1_A`, `Biro_A`, …), one per worksheet. In
+`SysVariations/TextNumericContent/OneBookOneSheetOneColumn_FourStrings.opju` that string list is where the four
+cell values of the TextNumeric column (`Müller`, `Meier`, `Schultze`, `Lampe`) are stored, which is why the
+record looks like the announcement of a TextNumeric data block. The internal structure of the string list is
+not decoded yet.
+
+**Not every envelope states a count:** 64 further records of the same shape hold the filler
+`22 22 22 22 22 22 22 22` in the count field instead of a length (49 of tag `0x9B`, 15 of tag `0x9D`), so the
+blocks of those datasets cannot be bounded this way.
+
+**The eight bytes behind the count** are a function of the block: for blocks shorter than eight bytes they are
+the block content repeated cyclically to eight bytes (192 of the 196 cases with a count below 8), for longer
+blocks they look like a checksum over it (for example `92 7E 6A DC F9 B2 8E 80`). Their meaning is still
+unknown.
+
+**Parser:** the scan bounds the blocks of tags `0x9B` and `0x9D` this way already, as described above. The
+regions behind the records of tag `0x95` are not recognized as envelopes yet and are still one unknown region
+each, although the same rule bounds them; the second block behind them is the first place where the strings of
+a sheet can be read.

@@ -15,9 +15,10 @@ namespace Altaxo.Serialization.Origin.SysVariations
         [InlineData("OneBookOneSheetOneDateColumn_Row0To8.opju", new double[] { 2441186.65231481481481481481481481481481, 2418065.52612268518518518518518518518519, 2451430.9999884259259259, 2444299.1461805555555, 2435588.59321759259259259, 2463079.5, 2395183.1299652777777777, 2439282.25423611111111111, 2432779.50888888888888888 })]
         public void ExpectContent(string shortFileName, double[] expectedValues)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "DateContent", shortFileName);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "DateContent", shortFileName);
             using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
+            Assert.Equal("4.3683", parser.FormatVersion);
 
             Assert.Single(parser.Books);
             var book = parser.Books[0];

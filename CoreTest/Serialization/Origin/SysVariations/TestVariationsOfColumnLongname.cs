@@ -15,9 +15,10 @@ namespace Altaxo.Serialization.Origin.SysVariations
         [InlineData("OneBookOneSheetFiveColumns_A_B_C_D_E.opju", new string[] { "1 Langname 1", "2 Langname 2", "3 Langname 3", "4 Langname 4", "5 Langname 5" })]
         public void ExpectLongname(string shortFileName, string[] expectedLongName)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "ColumnLongname", shortFileName);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "ColumnLongname", shortFileName);
             using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
+            Assert.Equal("4.3683", parser.FormatVersion);
 
             Assert.Single(parser.Books);
             var book = parser.Books[0];

@@ -12,9 +12,10 @@ namespace Altaxo.Serialization.Origin.SysVariations
         // [InlineData("OneBookOneSheetOneDateColumn_YYMMDD.opju", ValueTypeSpecification.Date_YYMMDD)]
         public void ExpectValueTypeSpecification(string shortFileName, ValueTypeSpecification expectedValueTypeSpecification)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "ValueTypeSpecificationForDate", shortFileName);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "ValueTypeSpecificationForDate", shortFileName);
             using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
+            Assert.Equal("4.3683", parser.FormatVersion);
 
             Assert.Single(parser.Books);
             var book = parser.Books[0];

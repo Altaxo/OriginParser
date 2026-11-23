@@ -24,6 +24,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -217,7 +218,7 @@ namespace Altaxo.Serialization.Origin.Tests
         [InlineData(@"NumberOfWindows\TwoNotes.opju")]
         public void ReadsWithoutPreviewImages(string fileName)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", fileName);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", fileName);
             var bytes = File.ReadAllBytes(path);
             using var stream = new MemoryStream(bytes);
             var parser = new OriginOpjuParser(stream);
@@ -250,7 +251,7 @@ namespace Altaxo.Serialization.Origin.Tests
         [Fact]
         public void ReadsParentRecordsOfRealProject()
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", @"ColumnComment\OneBookOneSheetFiveColumns_A_B_C_D_E.opju");
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", @"ColumnComment\OneBookOneSheetFiveColumns_A_B_C_D_E.opju");
             var bytes = File.ReadAllBytes(path);
             using var stream = new MemoryStream(bytes);
             var parser = new OriginOpjuParser(stream);
@@ -258,12 +259,12 @@ namespace Altaxo.Serialization.Origin.Tests
             var parents = parser.Records.OfType<OriginOpjuParser.ParentRecord>().ToArray();
             Assert.Equal(new int[] { 0xE5, 0x15A, 0x1DB, 0x24F, 0x2D1, 0x58C, 0x974, 0xAAC, 0xB0E, 0xB6D, 0xBCE, 0xC31 }, parents.Select(record => record.Offset).ToArray());
 
-            // A parent record is closed by its last child record, and its children are records of the flat list.
+            // A parent record is closed by its last child record, and its children are nested inside it.
             Assert.All(parents, parent =>
             {
                 Assert.Equal((byte)0x80, parent.Tag);
                 Assert.Equal(parent.ContentEnd, parent.Children[^1].NextOffset);
-                Assert.All(parent.Children, child => Assert.Contains(parser.Records, record => record.Offset == child.Offset));
+                Assert.All(parent.Children, child => Assert.DoesNotContain(parser.Records, record => record.Offset == child.Offset));
             });
 
             var datasetDescription = parents[0];
@@ -274,7 +275,9 @@ namespace Altaxo.Serialization.Origin.Tests
 
             // The byte at the content end is not part of the parent: it is the tag of the value block envelope.
             var behind = Assert.Single(parser.Records, record => record.Offset == datasetDescription.ContentEnd);
-            Assert.Equal((byte)0x9B, Assert.IsType<OriginOpjuParser.TLVRecord>(behind).Tag);
+            var envelope = Assert.IsType<OriginOpjuParser.ValueBlockEnvelopeRecord>(behind);
+            Assert.Equal((byte)0x9B, envelope.Tag);
+            Assert.Equal(0x1F, envelope.AnnouncedLength);
 
             var formatDescription = parents[^5];
             Assert.Equal(0xAAC, formatDescription.Offset);
@@ -354,6 +357,20 @@ namespace Altaxo.Serialization.Origin.Tests
             }
         }
 
+        /// <summary>Walks a record tree in file order, so that assertions can address nested child records as well.</summary>
+        /// <param name="record">The record to start at.</param>
+        /// <returns>The record and, for a parent record, all of its nested descendants.</returns>
+        private static IEnumerable<OriginOpjuParser.IRecord> Flatten(OriginOpjuParser.IRecord record)
+        {
+            yield return record;
+            if (record is OriginOpjuParser.ParentRecord parent)
+            {
+                foreach (var child in parent.Children)
+                    foreach (var nested in Flatten(child))
+                        yield return nested;
+            }
+        }
+
         /// <summary>Checks that a matrix book name is recovered as a candidate record.</summary>
         /// <param name="fileName">The fixture file name.</param>
         [Theory]
@@ -366,7 +383,8 @@ namespace Altaxo.Serialization.Origin.Tests
             using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
 
-            Assert.Contains(parser.Records, record => record is OriginOpjuParser.TLVRecord tlv && tlv.Text == "MBook1");
+            // The name is a child record of the matrix description, so the record tree has to be searched recursively.
+            Assert.Contains(parser.Records.SelectMany(Flatten), record => record is OriginOpjuParser.TLVRecord tlv && tlv.Text == "MBook1");
         }
 
         /// <summary>Checks matrix dataset and sheet name candidates in single-matrix projects.</summary>
@@ -495,11 +513,11 @@ namespace Altaxo.Serialization.Origin.Tests
             Assert.Equal(0x0F, parent.DeclaredLength);
             Assert.Equal(new byte[] { 0x03, 0x00, 0x00, 0x01 }, parent.SubHeader.ToArray());
             Assert.Equal(parentOffset + 16, parent.ContentEnd);
-            Assert.Equal(parentOffset + 6, parent.NextOffset);
+            Assert.Equal(parentOffset + 16, parent.NextOffset);
 
-            // The children are entries of the flat record list, so the parent header is the only part the parent itself covers.
+            // The children are nested inside the parent, so the parent is a single entry of the top level record list.
             Assert.Equal(new int[] { parentOffset + 6, parentOffset + 9, parentOffset + 12 }, parent.Children.Select(record => record.Offset).ToArray());
-            Assert.Equal(5, parser.Records.Count);
+            Assert.Equal(2, parser.Records.Count);
 
             var behind = parser.Records[^1];
             Assert.Equal(parent.ContentEnd, behind.Offset);
@@ -575,7 +593,7 @@ namespace Altaxo.Serialization.Origin.Tests
         [InlineData("Revision", -30, 2)]
         public void KeepsWorksheetSheetNamesUnresolvedWhenMetadataIsIncomplete(string name, int offset, byte replacement)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "NumberOfSheets", "OneBookOneSheetTwoColumns_3MoreSheets.opju");
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfSheets", "OneBookOneSheetTwoColumns_3MoreSheets.opju");
             var source = File.ReadAllBytes(path);
             using var originalStream = new MemoryStream(source);
             var original = new OriginOpjuParser(originalStream);
@@ -598,7 +616,7 @@ namespace Altaxo.Serialization.Origin.Tests
         [Fact]
         public void ReadsWorksheetNameFromPrimaryHeaderNotItsRepeatedDisplayMetadata()
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "NumberOfSheets", "OneBookOneSheetTwoColumns_3MoreSheets.opju");
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfSheets", "OneBookOneSheetTwoColumns_3MoreSheets.opju");
             var source = File.ReadAllBytes(path);
             using var originalStream = new MemoryStream(source);
             var candidate = Assert.Single(new OriginOpjuParser(originalStream).SheetNameCandidates, item => item.Name == "Meßordner");
@@ -628,7 +646,7 @@ namespace Altaxo.Serialization.Origin.Tests
         [Fact]
         public void LeavesTextNumericBlankRepresentationUnresolved()
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "TextNumericContent", "OneBookOneSheetOneColumnOneBlankTwo.opju");
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "TextNumericContent", "OneBookOneSheetOneColumnOneBlankTwo.opju");
             using var stream = File.OpenRead(path);
             var column = Assert.Single(new OriginOpjuParser(stream).Books[0].Sheets[0].Columns);
             Assert.NotNull(column.Data);
@@ -645,7 +663,7 @@ namespace Altaxo.Serialization.Origin.Tests
         [Fact]
         public void DecodesDoubleOneBitDifferenceExactly()
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "NumericDoubleContent", "OneBookOneSheetOneDoubleColumnOneOneBitDifference.opju");
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumericDoubleContent", "OneBookOneSheetOneDoubleColumnOneOneBitDifference.opju");
             using var stream = File.OpenRead(path);
             var column = Assert.Single(new OriginOpjuParser(stream).Books[0].Sheets[0].Columns);
             Assert.NotNull(column.Data);
@@ -656,7 +674,7 @@ namespace Altaxo.Serialization.Origin.Tests
         [Fact]
         public void DecodesDoublePredictorAcrossRepeatedValues()
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "NumericDoubleContent", "OneBookOneSheetOneDoubleColumnTwoRepeatedRuns.opju");
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumericDoubleContent", "OneBookOneSheetOneDoubleColumnTwoRepeatedRuns.opju");
             using var stream = File.OpenRead(path);
             var column = Assert.Single(new OriginOpjuParser(stream).Books[0].Sheets[0].Columns);
             Assert.NotNull(column.Data);

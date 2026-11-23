@@ -5,12 +5,8 @@
   </PropertyGroup>
 
     <ItemGroup>
-        <None Remove="Serialization\Origin\TestFiles\*" />
-        <Content Include="Serialization\Origin\TestFiles\*">
-            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-        </Content>
-        <None Remove="Serialization\Origin\TestFiles\SysVariations\**" />
-        <Content Include="Serialization\Origin\TestFiles\SysVariations\**">
+        <None Remove="Serialization\Origin\TestFiles\**" />
+        <Content Include="Serialization\Origin\TestFiles\**">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </Content>
     </ItemGroup>

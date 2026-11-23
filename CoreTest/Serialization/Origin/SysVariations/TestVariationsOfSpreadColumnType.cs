@@ -19,9 +19,10 @@ namespace Altaxo.Serialization.Origin.SysVariations
         [InlineData("OneBookOneSheetThreeDoubleColumns_Z_Y_Z.opju", SpreadColumnType.Z, SpreadColumnType.Y, SpreadColumnType.Z)]
         public void ExpectIndexOfXColumn(string shortFileName, SpreadColumnType expectedSpreadColumnType1, SpreadColumnType expectedSpreadColumnType2, SpreadColumnType expectedSpreadColumnType3)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "SpreadColumnType", shortFileName);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "SpreadColumnType", shortFileName);
             using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
+            Assert.Equal("4.3683", parser.FormatVersion);
 
             Assert.Single(parser.Books);
             var book = parser.Books[0];

@@ -41,13 +41,14 @@ namespace Altaxo.Serialization.Origin
     /// inside binary data. See the format research at <see href="https://github.com/exbound/opj"/>,
     /// the engineering specs at <see href="https://github.com/exbound/opj/blob/main/docs/engineering-spec.md"/>
     /// <para>
-    /// The parser works in two stages. <see cref="ParseIntoRecords"/> turns the file into a flat list of
-    /// candidate <see cref="IRecord"/> entries (see <see cref="Records"/>). The constructor then runs a
-    /// sequence of interpretation passes over that list, each of which recovers one property of the
-    /// worksheet object model (dataset headers, column designations, long names, units, comments, sheet
-    /// names, widths, book metadata). Every pass is self validating: when its expectations are not met it
-    /// leaves the affected objects unresolved instead of guessing, so unresolved ownership and raw encoded
-    /// data stay separated from the decoded values.
+    /// The parser works in two stages. <see cref="ParseIntoRecords"/> turns the file into a tree of
+    /// <see cref="IRecord"/> entries in which the children of a parent record are nested inside it
+    /// (see <see cref="Records"/>). <see cref="FlatRecords"/> is the same content as one linear sequence,
+    /// in file order and without gaps. The constructor runs a sequence of interpretation passes over that
+    /// linear view, each of which recovers one property of the worksheet object model (dataset headers,
+    /// column designations, long names, units, comments, sheet names, widths, book metadata). Every pass is
+    /// self validating: when its expectations are not met it leaves the affected objects unresolved instead
+    /// of guessing, so unresolved ownership and raw encoded data stay separated from the decoded values.
     /// </para>
     /// </remarks>
     public partial class OriginOpjuParser
@@ -74,8 +75,18 @@ namespace Altaxo.Serialization.Origin
         /// <summary>The complete project bytes, used where raw byte access is needed instead of the record view.</summary>
         private byte[] _fileData = [];
 
-        /// <summary>Gets candidate records recovered by scanning and resynchronizing the body.</summary>
+        /// <summary>
+        /// Gets the records recovered by scanning the body. Only the top level records are listed here; the children of a
+        /// <see cref="ParentRecord"/> are available through <see cref="ParentRecord.Children"/>.
+        /// </summary>
         public IReadOnlyList<IRecord> Records { get; }
+
+        /// <summary>
+        /// Gets <see cref="Records"/> as one linear sequence: every parent record contributes its own header followed by
+        /// its children, so the sequence covers the body in file order without gaps. The interpretation passes navigate
+        /// this view by index.
+        /// </summary>
+        private IReadOnlyList<IRecord> FlatRecords { get; }
 
 
 
@@ -101,6 +112,16 @@ namespace Altaxo.Serialization.Origin
         /// </summary>
         public List<Note> Notes { get; set; } = [];
 
+        /// <summary>
+        /// Gets the folders declared in the Origin project.
+        /// </summary>
+        /// <remarks>
+        /// A folder is given by its full path with the sub folders separated by a backslash. The folders are listed in
+        /// the order of the project tree, a sub folder directly behind its parent. The invisible root folder of the
+        /// tree is not listed.
+        /// </remarks>
+        public List<string> Folders { get; set; } = [];
+
         /// <summary>Gets the datasets whose names do not follow the Book_Column@Sheet pattern and therefore have no resolved owner.</summary>
         internal IReadOnlyList<SpreadColumn> UnassociatedColumns { get; }
 
@@ -121,6 +142,7 @@ namespace Altaxo.Serialization.Origin
 
             // Read records data into memory.
             Records = ParseIntoRecords(originFile);
+            FlatRecords = FlattenRecords(Records);
 
             // Interpret the parsed records; matrix inference uses the sheet candidates.
             SheetNameCandidates = FindSheetNameCandidates();
@@ -179,13 +201,13 @@ namespace Altaxo.Serialization.Origin
 
                 // The long name of a window description is stored inside the record itself, so the search area
                 // starts at the record and not behind it.
-                var windowRecord = Records[windows[w].Index];
+                var windowRecord = FlatRecords[windows[w].Index];
                 int start = windowRecord is WindowRecord ? windowRecord.Offset : windowRecord.NextOffset;
-                int end = w + 1 < windows.Count ? Records[windows[w + 1].Index].Offset : _fileData.Length;
-                for (int i = windows[w].Index + 1; i < Records.Count && Records[i].Offset < end; ++i)
-                    if (Records[i] is PngRecord)
+                int end = w + 1 < windows.Count ? FlatRecords[windows[w + 1].Index].Offset : _fileData.Length;
+                for (int i = windows[w].Index + 1; i < FlatRecords.Count && FlatRecords[i].Offset < end; ++i)
+                    if (FlatRecords[i] is PngRecord)
                     {
-                        end = Records[i].Offset;
+                        end = FlatRecords[i].Offset;
                         break;
                     }
                 string? longName = null;
@@ -239,6 +261,10 @@ namespace Altaxo.Serialization.Origin
         /// If that fails - for example because a notes window was not recognized - the tree is read a second time
         /// without the notes windows, which is how the folder of a book was determined before. The path is applied to a
         /// book only if that book and its window are uniquely named.
+        /// <para>
+        /// Every folder the accepted tree holds is reported in <see cref="Folders"/>, whether or not the folder holds
+        /// any window. A project without windows therefore yields its folder structure alone.
+        /// </para>
         /// </remarks>
         /// <param name="windows">The window candidates of <see cref="FindWindowCandidates"/> in file order.</param>
         private void ApplyWindowFolders(List<(int Index, string Name)> windows)
@@ -246,23 +272,26 @@ namespace Altaxo.Serialization.Origin
             // The ordinal of a window is its position in the file order of all windows, notes windows included.
             var allWindows = new List<(int Offset, int WindowIndex, int NoteIndex)>();
             for (int i = 0; i < windows.Count; ++i)
-                allWindows.Add((Records[windows[i].Index].Offset, i, -1));
+                allWindows.Add((FlatRecords[windows[i].Index].Offset, i, -1));
             for (int i = 0; i < _noteWindows.Count; ++i)
                 allWindows.Add((_noteWindows[i].Offset, -1, i));
             allWindows.Sort(static (a, b) => a.Offset.CompareTo(b.Offset));
 
-            var resolved = TryReadProjectTree(allWindows.Count, true, out var noteEntryPaths);
-            if (resolved is not null && !AreNoteOrdinalsConsistent(resolved, allWindows, noteEntryPaths.Count))
+            var resolved = TryReadProjectTree(allWindows.Count, true);
+            if (resolved is not null && !AreNoteOrdinalsConsistent(resolved, allWindows))
                 resolved = null;
             if (resolved is null)
             {
                 allWindows.RemoveAll(static entry => entry.WindowIndex < 0);
-                resolved = TryReadProjectTree(allWindows.Count, false, out noteEntryPaths);
+                resolved = TryReadProjectTree(allWindows.Count, false);
                 if (resolved is null)
                     return;
             }
 
-            foreach (var entry in resolved)
+            // The folder entries of the accepted tree are reported as they are, independently of the windows they hold.
+            Folders.AddRange(resolved.FolderPaths);
+
+            foreach (var entry in resolved.Assignments)
             {
                 if (allWindows[entry.Key].WindowIndex < 0)
                     continue;
@@ -301,11 +330,11 @@ namespace Altaxo.Serialization.Origin
 
             // The ordinals that no explicit entry uses belong to the notes windows, in the order the tree lists them.
             int noteOrdinal = 0;
-            for (int i = 0; i < allWindows.Count && noteOrdinal < noteEntryPaths.Count; ++i)
+            for (int i = 0; i < allWindows.Count && noteOrdinal < resolved.NoteEntries.Count; ++i)
             {
-                if (resolved.ContainsKey(i) || allWindows[i].NoteIndex < 0)
+                if (resolved.Assignments.ContainsKey(i) || allWindows[i].NoteIndex < 0)
                     continue;
-                Notes[allWindows[i].NoteIndex].FolderName = noteEntryPaths[noteOrdinal];
+                Notes[allWindows[i].NoteIndex].FolderName = resolved.NoteEntries[noteOrdinal];
                 ++noteOrdinal;
             }
         }
@@ -314,25 +343,39 @@ namespace Altaxo.Serialization.Origin
         /// Checks that the ordinals left free by the explicit tree entries are exactly the positions of the notes
         /// windows, which is the only way a notes entry of the tree can be attributed to a notes window.
         /// </summary>
-        /// <param name="assignments">The ordinal to path mapping of the explicit entries.</param>
+        /// <param name="tree">What the scan of the project tree found.</param>
         /// <param name="allWindows">All windows in file order, with the index of the window candidate or of the notes window.</param>
-        /// <param name="noteEntryCount">The number of notes entries the tree holds.</param>
         /// <returns><see langword="true"/> if both agree on the number and the positions of the notes windows.</returns>
-        private bool AreNoteOrdinalsConsistent(Dictionary<int, string> assignments,
-            IReadOnlyList<(int Offset, int WindowIndex, int NoteIndex)> allWindows, int noteEntryCount)
+        private bool AreNoteOrdinalsConsistent(ProjectTreeEntries tree,
+            IReadOnlyList<(int Offset, int WindowIndex, int NoteIndex)> allWindows)
         {
-            if (noteEntryCount != _noteWindows.Count)
+            if (tree.NoteEntries.Count != _noteWindows.Count)
                 return false;
             int freeOrdinals = 0;
             for (int i = 0; i < allWindows.Count; ++i)
             {
-                if (assignments.ContainsKey(i))
+                if (tree.Assignments.ContainsKey(i))
                     continue;
                 if (allWindows[i].NoteIndex < 0)
                     return false;
                 ++freeOrdinals;
             }
             return freeOrdinals == _noteWindows.Count;
+        }
+
+        /// <summary>
+        /// Collects everything a scan of the project tree block finds.
+        /// </summary>
+        private sealed class ProjectTreeEntries
+        {
+            /// <summary>The ordinal to folder path mapping of the explicit entries. A duplicate ordinal rejects the tree.</summary>
+            public Dictionary<int, string> Assignments { get; } = [];
+
+            /// <summary>The path of every entry that belongs to a notes window instead of to an ordinal, in tree order.</summary>
+            public List<string> NoteEntries { get; } = [];
+
+            /// <summary>The full path of every folder of the tree in tree order. The invisible root entry is not included.</summary>
+            public List<string> FolderPaths { get; } = [];
         }
 
         /// <summary>
@@ -346,27 +389,25 @@ namespace Altaxo.Serialization.Origin
         /// </remarks>
         /// <param name="windowCount">The number of windows the tree has to list.</param>
         /// <param name="countNoteEntries"><see langword="true"/> to count the notes entries, <see langword="false"/> to ignore them.</param>
-        /// <param name="noteEntryPaths">Receives the path of every notes entry, in the order the tree lists them.</param>
-        /// <returns>The ordinal to path mapping of the explicit entries, or <see langword="null"/> when the tree is unreadable or ambiguous.</returns>
-        private Dictionary<int, string>? TryReadProjectTree(int windowCount, bool countNoteEntries, out List<string> noteEntryPaths)
+        /// <returns>What the tree holds, or <see langword="null"/> when the tree is unreadable or ambiguous.</returns>
+        private ProjectTreeEntries? TryReadProjectTree(int windowCount, bool countNoteEntries)
         {
-            noteEntryPaths = [];
             int afterImages = 0;
-            foreach (var record in Records)
+            foreach (var record in FlatRecords)
                 if (record is PngRecord)
                     afterImages = Math.Max(afterImages, record.NextOffset);
             if (afterImages == 0)
             {
                 // A project that holds no worksheet or matrix window has no preview image at all, so its tree block
                 // is searched for from the preview marker on, which is written even in that case.
-                foreach (var record in Records)
+                foreach (var record in FlatRecords)
                     if (record is TLVRecord preview && preview.Payload.Span.StartsWith("PrvwOPJU"u8))
                         afterImages = preview.NextOffset;
             }
             if (afterImages == 0)
                 return null;
             ReadOnlySpan<byte> treeMarker = [0x80, 0x06, 0x04, 0xde, 0x36, 0x10, 0x03, 0x89];
-            Dictionary<int, string>? resolved = null;
+            ProjectTreeEntries? resolved = null;
             for (int start = afterImages + 5; start <= _fileData.Length - treeMarker.Length; ++start)
             {
                 if (_fileData[start - 1] != 0x0a || !_fileData.AsSpan(start, treeMarker.Length).SequenceEqual(treeMarker))
@@ -376,10 +417,9 @@ namespace Altaxo.Serialization.Origin
                     continue;
                 int end = start + (int)length - 4;
                 int position = start + treeMarker.Length;
-                var assignments = new Dictionary<int, string>();
-                var notes = new List<string>();
-                if (!TryReadFolder(ref position, end, string.Empty, true, 0, assignments, notes, windowCount) ||
-                    assignments.Count + (countNoteEntries ? notes.Count : 0) != windowCount ||
+                var tree = new ProjectTreeEntries();
+                if (!TryReadFolder(ref position, end, string.Empty, true, 0, tree, windowCount) ||
+                    tree.Assignments.Count + (countNoteEntries ? tree.NoteEntries.Count : 0) != windowCount ||
                     position > end || end - position > 3)
                     continue;
                 bool trailingZeros = true;
@@ -389,8 +429,7 @@ namespace Altaxo.Serialization.Origin
                     continue;
                 if (resolved is not null)
                     return null;
-                resolved = assignments;
-                noteEntryPaths = notes;
+                resolved = tree;
             }
             return resolved;
         }
@@ -409,7 +448,7 @@ namespace Altaxo.Serialization.Origin
         {
             for (int w = 0; w < windows.Count; ++w)
             {
-                if (Records[windows[w].Index] is not WindowRecord window)
+                if (FlatRecords[windows[w].Index] is not WindowRecord window)
                     continue;
                 bool isMatrix = IsMatrixWindowName(windows[w].Name);
                 if (!isMatrix && !IsGraphWindowRecord(window))
@@ -432,7 +471,7 @@ namespace Altaxo.Serialization.Origin
 
                 // The sheets of a matrix are described inside the window area, which ends at the next window.
                 var matrix = (Matrix)target;
-                int end = w + 1 < windows.Count ? windows[w + 1].Index : Records.Count;
+                int end = w + 1 < windows.Count ? windows[w + 1].Index : FlatRecords.Count;
                 for (int i = windows[w].Index + 1; i < end; ++i)
                     if (TryReadMatrixSheetName(i, out var sheetName))
                         matrix.Sheets.Add(new MatrixSheet(sheetName.Name, matrix.Sheets.Count + 1));
@@ -643,12 +682,11 @@ namespace Altaxo.Serialization.Origin
         /// <param name="parent">The path of the parent folder.</param>
         /// <param name="root"><see langword="true"/> for the invisible root entry, whose own name is not part of the path.</param>
         /// <param name="depth">Current recursion depth, limited so that a corrupted block cannot recurse endlessly.</param>
-        /// <param name="assignments">Receives the file ordinal to folder path mapping; a duplicate ordinal rejects the block.</param>
-        /// <param name="noteEntries">Receives the path of every entry that belongs to a notes window instead of to an ordinal.</param>
+        /// <param name="tree">Receives the file entries of the folder and the path of the folder itself.</param>
         /// <param name="windowCount">The number of window candidates, which bounds the number of files of a folder.</param>
         /// <returns><see langword="true"/> if the folder entry was read completely; otherwise, <see langword="false"/>.</returns>
         private bool TryReadFolder(ref int position, int end, string parent, bool root, int depth,
-            Dictionary<int, string> assignments, List<string> noteEntries, int windowCount)
+            ProjectTreeEntries tree, int windowCount)
         {
             if (depth > 64 || position + 2 > end || _fileData[position] != 0x80)
                 return false;
@@ -700,6 +738,8 @@ namespace Altaxo.Serialization.Origin
             string path = root ? string.Empty : parent.Length == 0 ? name : parent + "\\" + name;
             if (!root && (name.Length == 0 || name.Contains('\\')))
                 return false;
+            if (!root)
+                tree.FolderPaths.Add(path);
             for (int i = 0; i < fileCount; ++i)
             {
                 // Every file entry consists of a zero byte, a single value record and a terminating zero byte. The
@@ -723,10 +763,10 @@ namespace Altaxo.Serialization.Origin
                     ordinal = value[2];
                 else if (valueLength >= 5 && value[1] == 0 && value[2] == 0 && value[3] == 0x10)
                     isNoteEntry = true;
-                if (ordinal >= 0 && (ordinal >= windowCount || !assignments.TryAdd(ordinal, path)))
+                if (ordinal >= 0 && (ordinal >= windowCount || !tree.Assignments.TryAdd(ordinal, path)))
                     return false;
                 if (isNoteEntry)
-                    noteEntries.Add(path);
+                    tree.NoteEntries.Add(path);
                 position += 4 + valueLength;
             }
             if (position >= end || (_fileData[position] & 1) != 0)
@@ -736,7 +776,7 @@ namespace Altaxo.Serialization.Origin
                 return false;
             // The sub folders follow and extend the path of their parent.
             for (int i = 0; i < folderCount; ++i)
-                if (!TryReadFolder(ref position, end, path, false, depth + 1, assignments, noteEntries, windowCount))
+                if (!TryReadFolder(ref position, end, path, false, depth + 1, tree, windowCount))
                     return false;
             return true;
         }
@@ -764,7 +804,7 @@ namespace Altaxo.Serialization.Origin
                 if (hasBook)
                     continue;
 
-                int end = w + 1 < windows.Count ? windows[w + 1].Index : Records.Count;
+                int end = w + 1 < windows.Count ? windows[w + 1].Index : FlatRecords.Count;
                 var sheets = new List<Sheet>();
                 bool isColumnlessWorksheet = false;
                 for (int i = windows[w].Index + 1; i < end; ++i)
@@ -811,11 +851,11 @@ namespace Altaxo.Serialization.Origin
                 if (ambiguous || windowIndex < 0)
                     continue;
 
-                int end = windowIndex + 1 < windows.Count ? windows[windowIndex + 1].Index : Records.Count;
+                int end = windowIndex + 1 < windows.Count ? windows[windowIndex + 1].Index : FlatRecords.Count;
                 var names = new List<(int Number, int Columns, string Name)>();
                 for (int i = windows[windowIndex].Index + 1; i < end; ++i)
                     if (TryReadWorksheetSheetName(i, out var candidate, out int number, out int columns) &&
-                        (long)candidate.Offset + Encoding.UTF8.GetByteCount(candidate.Name) + 4 <= Records[end - 1].NextOffset)
+                        (long)candidate.Offset + Encoding.UTF8.GetByteCount(candidate.Name) + 4 <= FlatRecords[end - 1].NextOffset)
                         names.Add((number, columns, candidate.Name));
 
                 // Resolve ownership only within a unique book window with a complete, numbered sheet sequence.
@@ -857,9 +897,9 @@ namespace Altaxo.Serialization.Origin
                 if (ambiguous || windowIndex < 0)
                     continue;
 
-                int end = windowIndex + 1 < windows.Count ? windows[windowIndex + 1].Index : Records.Count;
+                int end = windowIndex + 1 < windows.Count ? windows[windowIndex + 1].Index : FlatRecords.Count;
                 for (int i = windows[windowIndex].Index + 1; i < end; ++i)
-                    if (Records[i] is PngRecord)
+                    if (FlatRecords[i] is PngRecord)
                     {
                         end = i;
                         break;
@@ -879,12 +919,12 @@ namespace Altaxo.Serialization.Origin
                 var widthsWithShortFormat20 = new List<ushort>();
                 for (int i = windows[windowIndex].Index + 1; i + 1 < end; ++i)
                 {
-                    if (Records[i] is TLVRecord shortPrefix && shortPrefix.Tag == 0x8f &&
+                    if (FlatRecords[i] is TLVRecord shortPrefix && shortPrefix.Tag == 0x8f &&
                         shortPrefix.Payload.Length == 1 &&
                         (shortPrefix.Payload.Span[0] == 0x60 || shortPrefix.Payload.Span[0] == 0x20) &&
-                        Records[i + 1] is TLVRecord shortWidth && shortWidth.Tag == 0x8d &&
+                        FlatRecords[i + 1] is TLVRecord shortWidth && shortWidth.Tag == 0x8d &&
                         shortWidth.Payload.Length is 1 or 2 && shortPrefix.NextOffset == shortWidth.Offset &&
-                        shortWidth.NextOffset <= Records[end - 1].NextOffset - 6 &&
+                        shortWidth.NextOffset <= FlatRecords[end - 1].NextOffset - 6 &&
                         _fileData.AsSpan(shortWidth.NextOffset, 6).SequenceEqual(new byte[] { 0xbf, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf })
                     )
                     {
@@ -904,9 +944,9 @@ namespace Altaxo.Serialization.Origin
                             continue;
                     }
 
-                    if (i + 2 >= end || Records[i] is not TLVRecord prefix ||
-                        Records[i + 1] is not TLVRecord marker || marker.Payload.Length != 1 ||
-                        Records[i + 2] is not TLVRecord width || width.Tag != 0x8d ||
+                    if (i + 2 >= end || FlatRecords[i] is not TLVRecord prefix ||
+                        FlatRecords[i + 1] is not TLVRecord marker || marker.Payload.Length != 1 ||
+                        FlatRecords[i + 2] is not TLVRecord width || width.Tag != 0x8d ||
                         width.Payload.Length is < 1 or > 2 ||
                         prefix.NextOffset != marker.Offset || marker.NextOffset != width.Offset)
                         continue;
@@ -923,7 +963,7 @@ namespace Altaxo.Serialization.Origin
                            prefix.Payload.Span[1..].SequenceEqual(new byte[] { 0x00, 0x00, 0x60 }))) ||
                          (prefix.Tag == 0x83 && prefix.Payload.Span.SequenceEqual(new byte[] { 0x21, 0x61 }) &&
                           marker.Payload.Span.SequenceEqual(new byte[] { 0x20 }))) &&
-                        width.NextOffset <= Records[end - 1].NextOffset - 6 &&
+                        width.NextOffset <= FlatRecords[end - 1].NextOffset - 6 &&
                         _fileData.AsSpan(width.NextOffset, 6).SequenceEqual(new byte[] { 0xbf, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf });
                     if (!standardLayout && !combinedLayout)
                         continue;
@@ -1082,10 +1122,10 @@ namespace Altaxo.Serialization.Origin
         private IReadOnlyList<SpreadColumn> FindWorksheetDatasetCandidates()
         {
             var columns = new List<SpreadColumn>();
-            for (int i = 0; i + 4 < Records.Count; ++i)
+            for (int i = 0; i + 4 < FlatRecords.Count; ++i)
             {
                 // A dataset starts with the width record that announces the element width of its value block.
-                if (Records[i] is not TLVRecord width || width.Tag != 0x85 ||
+                if (FlatRecords[i] is not TLVRecord width || width.Tag != 0x85 ||
                     !(width.Payload.Length == 1 && width.Payload.Span[0] is 1 or 2 or 4 or 8 or 10 or 16 or 50 ||
                       width.Payload.Length == 2 && width.Payload.Span[0] is 0x08 or 0x0a && width.Payload.Span[1] is 0x14 or 0x16 ||
                       width.Payload.Length == 3 && width.Payload.Span[0] is 1 or 2 or 4 &&
@@ -1097,28 +1137,28 @@ namespace Altaxo.Serialization.Origin
                 bool textNumericWidth = extendedTextNumericWidth || width.Payload.Span.SequenceEqual(new byte[] { 0x0a });
                 int nameIndex = i + 1;
                 bool splitNameRecord = false;
-                if (Records[nameIndex] is TLVRecord marker && (marker.Tag == 0x91 ||
+                if (FlatRecords[nameIndex] is TLVRecord marker && (marker.Tag == 0x91 ||
                     marker.Tag == 0x90 && width.Payload.Length == 2 || marker.Tag == 0x8f && width.Payload.Length == 3) &&
                     marker.Payload.Length == 1 && marker.Payload.Span[0] is >= 1 and <= 9)
                 {
                     splitNameRecord = true;
                     ++nameIndex;
                 }
-                if (nameIndex + 3 >= Records.Count || Records[nameIndex] is not TLVRecord nameRecord ||
+                if (nameIndex + 3 >= FlatRecords.Count || FlatRecords[nameIndex] is not TLVRecord nameRecord ||
                     !(splitNameRecord ? nameRecord.Tag == 0x82 :
                       nameRecord.Tag == 0x97 || width.Payload.Length == 3 && nameRecord.Tag == 0x95 ||
                       extendedTextNumericWidth && nameRecord.Tag == 0x96) ||
-                    Records[nameIndex + 1] is not TLVRecord descriptor ||
+                    FlatRecords[nameIndex + 1] is not TLVRecord descriptor ||
                     !IsWorksheetDatasetDescriptor(descriptor))
                     continue;
                 int envelopeIndex = nameIndex + 2;
-                if (Records[envelopeIndex] is TLVRecord extra && extra.Tag == 0x8d &&
+                if (FlatRecords[envelopeIndex] is TLVRecord extra && extra.Tag == 0x8d &&
                     extra.Payload.Span.SequenceEqual(new byte[] { 1, 2 }) && width.Payload.Length == 3)
                     ++envelopeIndex;
-                if (textNumericWidth && Records[envelopeIndex] is TLVRecord textNumericMarker &&
+                if (textNumericWidth && FlatRecords[envelopeIndex] is TLVRecord textNumericMarker &&
                     textNumericMarker.Tag == 0x82 && textNumericMarker.Payload.Span.SequenceEqual(new byte[] { 0x02 }))
                     ++envelopeIndex;
-                if (envelopeIndex + 1 >= Records.Count || Records[envelopeIndex] is not TLVRecord envelope ||
+                if (envelopeIndex + 1 >= FlatRecords.Count || FlatRecords[envelopeIndex] is not TLVRecord envelope ||
                     (envelope.Tag != 0x9b && envelope.Tag != 0x9d && !(width.Payload.Length == 3 && envelope.Tag == 0x8b) &&
                      !(textNumericWidth && envelope.Tag == 0x95)) || envelope.Payload.Length != 24 ||
                     !envelope.Payload.Span[..8].SequenceEqual(new byte[] { 0x18, 0, 0, 0, 0, 0, 0, 0 }))
@@ -1126,7 +1166,7 @@ namespace Altaxo.Serialization.Origin
 
                 bool contiguous = true;
                 for (int j = i; j < envelopeIndex + 1; ++j)
-                    contiguous &= Records[j].NextOffset == Records[j + 1].Offset;
+                    contiguous &= FlatRecords[j].NextOffset == FlatRecords[j + 1].Offset;
                 if (!contiguous || nameRecord.Payload.IsEmpty)
                     continue;
 
@@ -1155,10 +1195,10 @@ namespace Altaxo.Serialization.Origin
 
                 int dataOffset = envelope.NextOffset + 1;
                 int textNumericHeaderIndex = i - 3;
-                if (textNumericHeaderIndex >= 0 && Records[textNumericHeaderIndex] is TLVRecord rowCandidate && rowCandidate.Tag == 0x84)
+                if (textNumericHeaderIndex >= 0 && FlatRecords[textNumericHeaderIndex] is TLVRecord rowCandidate && rowCandidate.Tag == 0x84)
                     --textNumericHeaderIndex;
                 bool textNumericHeader = textNumericHeaderIndex >= 0 &&
-                    Records[textNumericHeaderIndex] is TLVRecord mixedHeader && mixedHeader.Tag is 0x81 or 0x86 &&
+                    FlatRecords[textNumericHeaderIndex] is TLVRecord mixedHeader && mixedHeader.Tag is 0x81 or 0x86 &&
                     mixedHeader.Payload.Length == 4 &&
                     (mixedHeader.Payload.Span[0] == 0x21 && mixedHeader.Payload.Span[1] is 0x51 or 0x60 or 0x61 ||
                      mixedHeader.Payload.Span[0] == 0x20 && mixedHeader.Payload.Span[1] == 0x61) &&
@@ -1179,7 +1219,7 @@ namespace Altaxo.Serialization.Origin
                 var (columnType, typeRecordIndex) = FindWorksheetColumnType(i);
                 var dataType = FindNumericDatasetType(i, width);
                 for (int j = typeRecordIndex; j <= envelopeIndex; ++j)
-                    descriptorRecords.Add(Records[j]);
+                    descriptorRecords.Add(FlatRecords[j]);
                 int? dataRowCount = null;
                 IReadOnlyList<Variant>? values = null;
                 // The decoder to use is selected by the element width, the declared data type and the block layout markers.
@@ -1231,7 +1271,7 @@ namespace Altaxo.Serialization.Origin
                     candidateData = textData;
                 }
                 columns.Add(new SpreadColumn(name, width.Payload.Span[0], descriptorRecords.AsReadOnly(),
-                    Records[dataRecordIndex], dataOffset, candidateLength, candidateData)
+                    FlatRecords[dataRecordIndex], dataOffset, candidateLength, candidateData)
                 {
                     // An undecoded value block leaves the row count and the values unassigned, which keeps them
                     // distinguishable from a value block that was decoded to zero rows.
@@ -1269,7 +1309,7 @@ namespace Altaxo.Serialization.Origin
                 if (signature[1] == 0 && offset >= 3)
                 {
                     int prefixIndex = recordIndex;
-                    while (prefixIndex > 0 && Records[prefixIndex].Offset > offset - 3)
+                    while (prefixIndex > 0 && FlatRecords[prefixIndex].Offset > offset - 3)
                         --prefixIndex;
                     if (!TryCopyRecordBytes(prefixIndex, offset - 3, 3, out var context) ||
                         !context.AsSpan().SequenceEqual(new byte[] { 0x84, 0x01, 0x08 }))
@@ -1310,10 +1350,10 @@ namespace Altaxo.Serialization.Origin
                 return true;
             }
 
-            for (int recordIndex = 0; recordIndex < Records.Count; ++recordIndex)
+            for (int recordIndex = 0; recordIndex < FlatRecords.Count; ++recordIndex)
             {
                 // The long name field is searched for by its tag byte, which can also sit inside a record payload.
-                switch (Records[recordIndex])
+                switch (FlatRecords[recordIndex])
                 {
                     case UnknownRegionRecord region:
                         for (int i = 0; i < region.Payload.Length; ++i)
@@ -1432,21 +1472,21 @@ namespace Altaxo.Serialization.Origin
 
             // A designation consists of a name record and the descriptor record directly behind it.
             var candidates = new List<(int Ordinal, string Name, SpreadColumnType Type, ValueType? ValueType, ValueTypeSpecification? ValueTypeSpecification, bool ApplyDesignation, IReadOnlyList<IRecord> Records)>();
-            for (int i = 1; i + 1 < Records.Count; ++i)
+            for (int i = 1; i + 1 < FlatRecords.Count; ++i)
             {
-                if (Records[i] is not TLVRecord nameRecord ||
+                if (FlatRecords[i] is not TLVRecord nameRecord ||
                     !((nameRecord.Tag == 0x87 && nameRecord.Payload.Length == 2) ||
                       (nameRecord.Tag == 0x88 && (nameRecord.Payload.Length == 1 || nameRecord.Payload.Length == 2)) ||
                       (nameRecord.Tag == 0x82 && nameRecord.Payload.Length == 2) ||
                       (nameRecord.Tag == 0x83 && nameRecord.Payload.Length == 1)) ||
-                    Records[i + 1] is not TLVRecord descriptor ||
+                    FlatRecords[i + 1] is not TLVRecord descriptor ||
                     (descriptor.Tag != 0x8d && descriptor.Tag != 0x8f && descriptor.Tag != 0x8a && descriptor.Tag != 0x88 && descriptor.Tag != 0x8b) ||
                     nameRecord.NextOffset != descriptor.Offset)
                     continue;
 
                 if (descriptor.Tag == 0x8b && (descriptor.Payload.Length != 1 ||
                     descriptor.Payload.Span[0] is not (1 or 2 or 3 or 4 or 0x0a or 0x82 or 0x83 or 0x84) ||
-                    i + 2 >= Records.Count || Records[i + 2] is not TLVRecord numericDescriptor ||
+                    i + 2 >= FlatRecords.Count || FlatRecords[i + 2] is not TLVRecord numericDescriptor ||
                     numericDescriptor.Tag != 0x80 || numericDescriptor.Payload.Length != 2 ||
                     descriptor.NextOffset != numericDescriptor.Offset ||
                     numericDescriptor.Payload.Span[0] is not (1 or 0x21) || numericDescriptor.Payload.Span[1] is not (0x50 or 0x60)))
@@ -1456,7 +1496,7 @@ namespace Altaxo.Serialization.Origin
                 bool extendedTextNumeric = descriptor.Tag == 0x88 &&
                     descriptor.Payload.Span.SequenceEqual(new byte[] { 0x09, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x30, 0x61 });
                 bool populatedHeader = nameRecord.Tag is 0x82 or 0x83;
-                if (populatedHeader && (Records[i - 1] is not TLVRecord rowMarker || rowMarker.Tag != 0x81 ||
+                if (populatedHeader && (FlatRecords[i - 1] is not TLVRecord rowMarker || rowMarker.Tag != 0x81 ||
                     rowMarker.Payload.Length != 1 || rowMarker.Payload.Span[0] == 0 || rowMarker.NextOffset != nameRecord.Offset ||
                     !(((descriptor.Tag == 0x88 && descriptor.Payload.Length is 1 or 2 &&
                        // The one byte form carries the value type code alone, the two byte form additionally the
@@ -1472,7 +1512,7 @@ namespace Altaxo.Serialization.Origin
                 // The designation header in front of the name record is 13 bytes for a populated and 10 bytes for an empty column.
                 int startIndex = i - 1;
                 int startOffset = nameRecord.Offset - (populatedHeader ? 13 : 10);
-                while (startIndex > 0 && Records[startIndex].Offset > startOffset)
+                while (startIndex > 0 && FlatRecords[startIndex].Offset > startOffset)
                     --startIndex;
                 if (startOffset < 0 || !TryCopyRecordBytes(startIndex, startOffset, 10, out var prefix))
                     continue;
@@ -1562,7 +1602,7 @@ namespace Altaxo.Serialization.Origin
         /// <summary>
         /// Determines the data type of a numeric value block from the type header in front of the dataset.
         /// </summary>
-        /// <param name="widthIndex">The index of the width record of the dataset in <see cref="Records"/>.</param>
+        /// <param name="widthIndex">The index of the width record of the dataset in <see cref="FlatRecords"/>.</param>
         /// <param name="width">The width record announcing the element width.</param>
         /// <returns>The data type of the value block, or <see langword="null"/> when the header does not match a known layout.</returns>
         /// <remarks>
@@ -1573,20 +1613,20 @@ namespace Altaxo.Serialization.Origin
         private DeserializedDataType? FindNumericDatasetType(int widthIndex, TLVRecord width)
         {
             int index = widthIndex - 1;
-            if (index < 1 || Records[index] is not TLVRecord last || last.Tag != 0x83 ||
+            if (index < 1 || FlatRecords[index] is not TLVRecord last || last.Tag != 0x83 ||
                 !last.Payload.Span.SequenceEqual(new byte[] { 0xf0, 0x3f }) ||
-                Records[index - 1] is not TLVRecord previous || previous.Tag is not (0x86 or 0x8e) ||
+                FlatRecords[index - 1] is not TLVRecord previous || previous.Tag is not (0x86 or 0x8e) ||
                 !previous.Payload.Span.SequenceEqual(new byte[] { 0xf0, 0x3f }))
                 return null;
             index -= 2;
-            if (index >= 0 && Records[index] is TLVRecord row && row.Tag == 0x84 && row.Payload.Length == 1)
+            if (index >= 0 && FlatRecords[index] is TLVRecord row && row.Tag == 0x84 && row.Payload.Length == 1)
                 --index;
-            if (index < 0 || Records[index] is not TLVRecord header ||
+            if (index < 0 || FlatRecords[index] is not TLVRecord header ||
                 !((header.Tag is 0x81 or 0x86 && header.Payload.Length == 4 && header.Payload.Span[2] == 3) ||
                   (header.Tag is 0x82 or 0x87 && header.Payload.Length == 3 && header.Payload.Span[1] == 3)))
                 return null;
             for (int j = index; j < widthIndex; ++j)
-                if (Records[j].NextOffset != Records[j + 1].Offset)
+                if (FlatRecords[j].NextOffset != FlatRecords[j + 1].Offset)
                     return null;
 
             var data = header.Payload.Span;
@@ -1617,7 +1657,7 @@ namespace Altaxo.Serialization.Origin
         /// <summary>
         /// Determines the plot role of a column from the type record in front of its width record.
         /// </summary>
-        /// <param name="widthIndex">The index of the width record of the dataset in <see cref="Records"/>.</param>
+        /// <param name="widthIndex">The index of the width record of the dataset in <see cref="FlatRecords"/>.</param>
         /// <returns>The role of the column and the index of the first record that belongs to the dataset header.</returns>
         /// <remarks>
         /// This is the same type header that <see cref="FindNumericDatasetType"/> inspects; here only its second byte is
@@ -1627,21 +1667,21 @@ namespace Altaxo.Serialization.Origin
         private (SpreadColumnType Type, int StartIndex) FindWorksheetColumnType(int widthIndex)
         {
             int index = widthIndex - 1;
-            if (index < 1 || Records[index] is not TLVRecord last || last.Tag != 0x83 ||
+            if (index < 1 || FlatRecords[index] is not TLVRecord last || last.Tag != 0x83 ||
                 !last.Payload.Span.SequenceEqual(new byte[] { 0xf0, 0x3f }) ||
-                Records[index - 1] is not TLVRecord previous || (previous.Tag != 0x86 && previous.Tag != 0x8e) ||
+                FlatRecords[index - 1] is not TLVRecord previous || (previous.Tag != 0x86 && previous.Tag != 0x8e) ||
                 !previous.Payload.Span.SequenceEqual(new byte[] { 0xf0, 0x3f }))
                 return (SpreadColumnType.Ignore, widthIndex);
 
             index -= 2;
-            if (index >= 0 && Records[index] is TLVRecord rowCandidate && rowCandidate.Tag == 0x84 && rowCandidate.Payload.Length == 1)
+            if (index >= 0 && FlatRecords[index] is TLVRecord rowCandidate && rowCandidate.Tag == 0x84 && rowCandidate.Payload.Length == 1)
                 --index;
-            if (index < 0 || Records[index] is not TLVRecord typeRecord ||
+            if (index < 0 || FlatRecords[index] is not TLVRecord typeRecord ||
                 (typeRecord.Tag != 0x81 && typeRecord.Tag != 0x86) || typeRecord.Payload.Length != 4 ||
                 (typeRecord.Payload.Span[0] != 0x01 && typeRecord.Payload.Span[0] != 0x03) || typeRecord.Payload.Span[2] != 0x03)
                 return (SpreadColumnType.Ignore, widthIndex);
             for (int j = index; j < widthIndex; ++j)
-                if (Records[j].NextOffset != Records[j + 1].Offset)
+                if (FlatRecords[j].NextOffset != FlatRecords[j + 1].Offset)
                     return (SpreadColumnType.Ignore, widthIndex);
             var columnType = typeRecord.Payload.Span[1] switch
             {
@@ -1700,9 +1740,9 @@ namespace Altaxo.Serialization.Origin
                 bytes = null;
                 if (count < 0 || (long)position + count - dataOffset > 16384)
                     return false;
-                while (index < Records.Count && Records[index].NextOffset <= position)
+                while (index < FlatRecords.Count && FlatRecords[index].NextOffset <= position)
                     ++index;
-                if (index >= Records.Count || !TryCopyRecordBytes(index, position, count, out bytes))
+                if (index >= FlatRecords.Count || !TryCopyRecordBytes(index, position, count, out bytes))
                     return false;
                 position += count;
                 return true;
@@ -1770,13 +1810,13 @@ namespace Altaxo.Serialization.Origin
             if (rowMarkerIndex < 0)
                 return false;
             int populatedExtent = 0;
-            if (Records[rowMarkerIndex] is TLVRecord rowMarker && rowMarker.Tag == 0x84 && rowMarker.Payload.Length == 1)
+            if (FlatRecords[rowMarkerIndex] is TLVRecord rowMarker && rowMarker.Tag == 0x84 && rowMarker.Payload.Length == 1)
             {
                 populatedExtent = rowMarker.Payload.Span[0];
                 if (populatedExtent == 0)
                     return false;
             }
-            else if (Records[rowMarkerIndex] is not TLVRecord header || header.Tag is not (0x81 or 0x86) || header.Payload.Length != 4)
+            else if (FlatRecords[rowMarkerIndex] is not TLVRecord header || header.Tag is not (0x81 or 0x86) || header.Payload.Length != 4)
                 return false;
 
             int position = dataOffset;
@@ -1787,9 +1827,9 @@ namespace Altaxo.Serialization.Origin
                 bytes = null;
                 if (count < 0 || (long)position + count - dataOffset > 4_000_128)
                     return false;
-                while (index < Records.Count && Records[index].NextOffset <= position)
+                while (index < FlatRecords.Count && FlatRecords[index].NextOffset <= position)
                     ++index;
-                if (index >= Records.Count || !TryCopyRecordBytes(index, position, count, out bytes))
+                if (index >= FlatRecords.Count || !TryCopyRecordBytes(index, position, count, out bytes))
                     return false;
                 position += count;
                 return true;
@@ -1881,9 +1921,9 @@ namespace Altaxo.Serialization.Origin
             {
                 // The string pool follows the value block. Its header is named _USER_STRINGS_PSET and announces the pool length.
                 int poolOffset = dataOffset + data.Length;
-                while (startIndex < Records.Count && Records[startIndex].NextOffset <= poolOffset)
+                while (startIndex < FlatRecords.Count && FlatRecords[startIndex].NextOffset <= poolOffset)
                     ++startIndex;
-                if (startIndex >= Records.Count || !TryCopyRecordBytes(startIndex, poolOffset, 55, out var poolHeader) ||
+                if (startIndex >= FlatRecords.Count || !TryCopyRecordBytes(startIndex, poolOffset, 55, out var poolHeader) ||
                     !poolHeader.AsSpan(1, 22).SequenceEqual(new byte[] { 0x01, 0x23, 0x5f, 0x4d, 0x53, 0x45, 0x52, 0x5f, 0x53, 0x54, 0x52, 0x49, 0x4e, 0x47, 0x53, 0x5f, 0x50, 0x53, 0x45, 0x54, 0x05, 0x01 }) ||
                     poolHeader[0] < 59 || poolHeader[0] >= 0x80 || poolHeader[23] != poolHeader[0] - 25 || poolHeader[24] != 0)
                     return false;
@@ -2163,7 +2203,7 @@ namespace Altaxo.Serialization.Origin
         /// <returns><see langword="true"/> if the whole range is covered by consecutive copyable records.</returns>
         /// <remarks>
         /// The tag and length byte of a <see cref="TLVRecord"/> are part of the copied data, so a TLV record contributes
-        /// two more bytes than its payload. A <see cref="ParentRecord"/> contributes its tag, its length byte and its
+        /// two more bytes than its payload. A <see cref="ParentHeaderRecord"/> contributes its tag, its length byte and its
         /// sub-header, because only the header of a parent record is a record of its own. Image table and PNG records are
         /// never copied, because their content does not belong to the object stream. Records that end at or before
         /// <paramref name="offset"/> are skipped, because the requested range starts behind them.
@@ -2175,9 +2215,9 @@ namespace Altaxo.Serialization.Origin
                 return false;
 
             int firstIndex = startIndex;
-            while (firstIndex < Records.Count && Records[firstIndex].NextOffset <= offset)
+            while (firstIndex < FlatRecords.Count && FlatRecords[firstIndex].NextOffset <= offset)
                 ++firstIndex;
-            if (firstIndex >= Records.Count || offset < Records[firstIndex].Offset)
+            if (firstIndex >= FlatRecords.Count || offset < FlatRecords[firstIndex].Offset)
                 return false;
 
             long end = (long)offset + count;
@@ -2185,13 +2225,13 @@ namespace Altaxo.Serialization.Origin
             int position = offset;
             while (position < end)
             {
-                if (index >= Records.Count || Records[index].Offset > position || Records[index].NextOffset <= position ||
-                    Records[index] is ImageTable or PngRecord ||
-                    (Records[index] is not TLVRecord && Records[index] is not UnknownRegionRecord && Records[index] is not ValueBlockRecord &&
-                     Records[index] is not ParentRecord) ||
-                    (Records[index] is TLVRecord preview && preview.Payload.Span.StartsWith("PrvwOPJU"u8)))
+                if (index >= FlatRecords.Count || FlatRecords[index].Offset > position || FlatRecords[index].NextOffset <= position ||
+                    FlatRecords[index] is ImageTable or PngRecord ||
+                    (FlatRecords[index] is not TLVRecord && FlatRecords[index] is not UnknownRegionRecord && FlatRecords[index] is not ValueBlockRecord &&
+                     FlatRecords[index] is not ParentHeaderRecord) ||
+                    (FlatRecords[index] is TLVRecord preview && preview.Payload.Span.StartsWith("PrvwOPJU"u8)))
                     return false;
-                position = (int)Math.Min(end, Records[index].NextOffset);
+                position = (int)Math.Min(end, FlatRecords[index].NextOffset);
                 ++index;
             }
 
@@ -2200,7 +2240,7 @@ namespace Altaxo.Serialization.Origin
             index = firstIndex;
             while (position < end)
             {
-                var record = Records[index++];
+                var record = FlatRecords[index++];
                 int localOffset = position - record.Offset;
                 int length = (int)Math.Min(end - position, record.NextOffset - position);
                 for (int j = 0; j < length; ++j)
@@ -2208,12 +2248,12 @@ namespace Altaxo.Serialization.Origin
                     int source = localOffset + j;
                     bytes[position - offset + j] = record switch
                     {
+                        ParentHeaderRecord header when source == 0 => header.Tag,
+                        ParentHeaderRecord header when source == 1 => (byte)header.DeclaredLength,
+                        ParentHeaderRecord header => header.SubHeader.Span[source - 2],
                         TLVRecord tlv when source == 0 => tlv.Tag,
                         TLVRecord tlv when source == 1 => (byte)tlv.Payload.Length,
                         TLVRecord tlv => tlv.Payload.Span[source - 2],
-                        ParentRecord parent when source == 0 => parent.Tag,
-                        ParentRecord parent when source == 1 => (byte)parent.DeclaredLength,
-                        ParentRecord parent => parent.SubHeader.Span[source - 2],
                         UnknownRegionRecord region => region.Payload.Span[source],
                         ValueBlockRecord block => block.Payload.Span[source],
                         _ => throw new InvalidDataException("The candidate data crosses an unsupported record.")
@@ -2238,24 +2278,24 @@ namespace Altaxo.Serialization.Origin
         {
             candidate = null;
             number = columns = 0;
-            if (index < 2 || index + 1 >= Records.Count ||
-                Records[index - 1] is not TLVRecord numeric || numeric.Tag != 0x88 || numeric.Payload.Length != 8 ||
-                Records[index - 2] is not TLVRecord ordinalMarker || ordinalMarker.Payload.Length != 1)
+            if (index < 2 || index + 1 >= FlatRecords.Count ||
+                FlatRecords[index - 1] is not TLVRecord numeric || numeric.Tag != 0x88 || numeric.Payload.Length != 8 ||
+                FlatRecords[index - 2] is not TLVRecord ordinalMarker || ordinalMarker.Payload.Length != 1)
                 return false;
 
             // A sheet with columns announces its column count in a 0x89 record followed by a 0x80 record holding the
             // marker 0xf7. A sheet without columns merges both records into a single 0x8d record holding that marker.
             int nameIndex;
             int nameOffset;
-            if (Records[index] is TLVRecord columnCount && columnCount.Tag == 0x89 && columnCount.Payload.Length == 1 &&
-                Records[index + 1] is TLVRecord marker && marker.Tag == 0x80 &&
+            if (FlatRecords[index] is TLVRecord columnCount && columnCount.Tag == 0x89 && columnCount.Payload.Length == 1 &&
+                FlatRecords[index + 1] is TLVRecord marker && marker.Tag == 0x80 &&
                 marker.Payload.Span.SequenceEqual(new byte[] { 0xf7 }))
             {
                 columns = columnCount.Payload.Span[0];
                 nameIndex = index + 2;
                 nameOffset = marker.NextOffset;
             }
-            else if (Records[index] is TLVRecord emptySheet && emptySheet.Tag == 0x8d &&
+            else if (FlatRecords[index] is TLVRecord emptySheet && emptySheet.Tag == 0x8d &&
                 emptySheet.Payload.Span.SequenceEqual(new byte[] { 0xf7 }))
             {
                 nameIndex = index + 1;
@@ -2266,13 +2306,13 @@ namespace Altaxo.Serialization.Origin
             if (ordinalMarker.Tag == 0x84 && ordinalMarker.Payload.Span[0] == 7)
                 number = 1;
             else if (ordinalMarker.Tag == 0x80 && ordinalMarker.Payload.Span[0] == 7 && index >= 3 &&
-                Records[index - 3] is TLVRecord ordinal && ordinal.Tag == 0x80 && ordinal.Payload.Length == 1 &&
+                FlatRecords[index - 3] is TLVRecord ordinal && ordinal.Tag == 0x80 && ordinal.Payload.Length == 1 &&
                 ordinal.Payload.Span[0] > 0 && ordinal.NextOffset == ordinalMarker.Offset)
                 number = ordinal.Payload.Span[0] + 1;
             else
                 return false;
             for (int i = index - 2; i <= index + 1; ++i)
-                if (Records[i].NextOffset != Records[i + 1].Offset)
+                if (FlatRecords[i].NextOffset != FlatRecords[i + 1].Offset)
                     return false;
 
             // The name block behind the marker starts with c0 ff followed by a 0x8e record and a record holding the
@@ -2345,15 +2385,15 @@ namespace Altaxo.Serialization.Origin
         private bool TryReadMatrixSheetName(int index, [NotNullWhen(true)] out SheetNameCandidate? candidate)
         {
             candidate = null;
-            if (index < 2 || index + 2 >= Records.Count ||
-                Records[index - 2] is not TLVRecord marker || marker.Tag != 0x81 || marker.Payload.Length != 1 ||
-                Records[index - 1] is not TLVRecord hash || hash.Tag != 0x90 || hash.Payload.Length != 8 ||
-                Records[index] is not TLVRecord columnValue || columnValue.Tag != 0x89 || columnValue.Payload.Length != 1 ||
-                Records[index + 1] is not TLVRecord sheetMarker || sheetMarker.Tag != 0x80 ||
+            if (index < 2 || index + 2 >= FlatRecords.Count ||
+                FlatRecords[index - 2] is not TLVRecord marker || marker.Tag != 0x81 || marker.Payload.Length != 1 ||
+                FlatRecords[index - 1] is not TLVRecord hash || hash.Tag != 0x90 || hash.Payload.Length != 8 ||
+                FlatRecords[index] is not TLVRecord columnValue || columnValue.Tag != 0x89 || columnValue.Payload.Length != 1 ||
+                FlatRecords[index + 1] is not TLVRecord sheetMarker || sheetMarker.Tag != 0x80 ||
                 !sheetMarker.Payload.Span.SequenceEqual(new byte[] { 0xf7 }))
                 return false;
             for (int i = index - 2; i <= index + 1; ++i)
-                if (Records[i].NextOffset != Records[i + 1].Offset)
+                if (FlatRecords[i].NextOffset != FlatRecords[i + 1].Offset)
                     return false;
             return TryReadSheetNameBlock(index + 2, sheetMarker.NextOffset, out candidate);
         }
@@ -2365,13 +2405,13 @@ namespace Altaxo.Serialization.Origin
         private IReadOnlyList<SheetNameCandidate> FindSheetNameCandidates()
         {
             var candidates = new List<SheetNameCandidate>();
-            for (int i = 0; i + 1 < Records.Count; ++i)
+            for (int i = 0; i + 1 < FlatRecords.Count; ++i)
             {
                 if (TryReadWorksheetSheetName(i, out var worksheetName, out _, out _))
                     candidates.Add(worksheetName);
-                if (Records[i] is not TLVRecord marker || marker.Tag != 0x94 ||
+                if (FlatRecords[i] is not TLVRecord marker || marker.Tag != 0x94 ||
                     !marker.Payload.Span.SequenceEqual(new byte[] { 0xff, 0xff, 0x01, 0x00 }) ||
-                    Records[i + 1] is not UnknownRegionRecord region || marker.NextOffset != region.Offset)
+                    FlatRecords[i + 1] is not UnknownRegionRecord region || marker.NextOffset != region.Offset)
                     continue;
                 // The unknown region must begin with a nonempty length-prefixed name and the observed suffix.
                 var payload = region.Payload.Span;
@@ -2408,9 +2448,9 @@ namespace Altaxo.Serialization.Origin
             // 0x96 or 0x97 depending on the data type of the matrix.
             var matrixCandidates = new List<TLVRecord>();
             var datasetIndices = new List<int>();
-            for (int idxRecord = 1; idxRecord < Records.Count; ++idxRecord)
+            for (int idxRecord = 1; idxRecord < FlatRecords.Count; ++idxRecord)
             {
-                if (Records[idxRecord - 1] is TLVRecord candidate && Records[idxRecord] is TLVRecord type &&
+                if (FlatRecords[idxRecord - 1] is TLVRecord candidate && FlatRecords[idxRecord] is TLVRecord type &&
                    (candidate.Tag == 0x95 || candidate.Tag == 0x96 || candidate.Tag == 0x97) && candidate.Text is not null &&
                    type.Payload.Length >= 2 && type.Payload.Span[0] == 0xca && (type.Payload.Span[1] == 0x50 || type.Payload.Span[1] == 0x51))
                 {
@@ -2442,12 +2482,12 @@ namespace Altaxo.Serialization.Origin
                 }
                 if (!ambiguousWindow && windowIndex >= 0)
                 {
-                    int end = windowIndex + 1 < windows.Count ? windows[windowIndex + 1].Index : Records.Count;
+                    int end = windowIndex + 1 < windows.Count ? windows[windowIndex + 1].Index : FlatRecords.Count;
                     for (int j = windows[windowIndex].Index + 1; j + 2 < end; ++j)
                     {
-                        if (Records[j] is TLVRecord column && column.Tag == 0x89 && column.Payload.Length == 1 &&
-                            Records[j + 1] is TLVRecord sheetMarker && sheetMarker.Tag == 0x94 &&
-                            Records[j + 2] is UnknownRegionRecord sheetRegion)
+                        if (FlatRecords[j] is TLVRecord column && column.Tag == 0x89 && column.Payload.Length == 1 &&
+                            FlatRecords[j + 1] is TLVRecord sheetMarker && sheetMarker.Tag == 0x94 &&
+                            FlatRecords[j + 2] is UnknownRegionRecord sheetRegion)
                         {
                             bool knownSheet = false;
                             foreach (var sheet in SheetNameCandidates)
@@ -2474,15 +2514,15 @@ namespace Altaxo.Serialization.Origin
         }
 
         /// <summary>Looks backwards for the observed matrix element-count descriptor preceding a dataset name.</summary>
-        /// <param name="datasetIndex">The index of the dataset name in <see cref="Records"/>.</param>
+        /// <param name="datasetIndex">The index of the dataset name in <see cref="FlatRecords"/>.</param>
         /// <returns>The positive candidate element count, or <see langword="null"/> if it cannot be decoded.</returns>
         private int? FindMatrixElementCount(int datasetIndex)
         {
-            for (int i = datasetIndex - 1; i >= 2 && Records[i] is TLVRecord; --i)
+            for (int i = datasetIndex - 1; i >= 2 && FlatRecords[i] is TLVRecord; --i)
             {
-                if (Records[i] is TLVRecord countRecord && countRecord.Tag == 0x86 &&
-                    Records[i - 1] is TLVRecord second && second.Tag == 0x80 && second.Payload.Span.SequenceEqual(new byte[] { 0xa0, 0x0f, 0x01 }) &&
-                    Records[i - 2] is TLVRecord first && first.Tag == 0x80 && first.Payload.Span.SequenceEqual(new byte[] { 0xfa }))
+                if (FlatRecords[i] is TLVRecord countRecord && countRecord.Tag == 0x86 &&
+                    FlatRecords[i - 1] is TLVRecord second && second.Tag == 0x80 && second.Payload.Span.SequenceEqual(new byte[] { 0xa0, 0x0f, 0x01 }) &&
+                    FlatRecords[i - 2] is TLVRecord first && first.Tag == 0x80 && first.Payload.Span.SequenceEqual(new byte[] { 0xfa }))
                 {
                     var payload = countRecord.Payload.Span;
                     if (payload.Length < 4 || payload.Length > 7 || payload[2] != 0x03)
@@ -2509,30 +2549,30 @@ namespace Altaxo.Serialization.Origin
         private List<(int Index, string Name)> FindWindowCandidates()
         {
             var windows = new List<(int Index, string Name)>();
-            for (int i = 0; i < Records.Count; ++i)
+            for (int i = 0; i < FlatRecords.Count; ++i)
             {
                 // A window description names its window by itself; its child records belong to that record.
-                if (Records[i] is WindowRecord window)
+                if (FlatRecords[i] is WindowRecord window)
                 {
                     windows.Add((i, window.Name));
                     continue;
                 }
 
-                if (i + 2 >= Records.Count)
+                if (i + 2 >= FlatRecords.Count)
                     continue;
 
-                if (Records[i + 1] is TLVRecord geometry &&
-                    Records[i + 2] is TLVRecord marker && marker.Payload.Length == 5 &&
+                if (FlatRecords[i + 1] is TLVRecord geometry &&
+                    FlatRecords[i + 2] is TLVRecord marker && marker.Payload.Length == 5 &&
                     (geometry.Payload.Length == 12 && marker.Tag == 0x84 ||
                      geometry.Tag == 0x91 && geometry.Payload.Length == 15 && marker.Tag == 0x81) &&
-                    TryGetWindowName(Records[i], out var name) &&
-                    Records[i].NextOffset == geometry.Offset && geometry.NextOffset == marker.Offset)
+                    TryGetWindowName(FlatRecords[i], out var name) &&
+                    FlatRecords[i].NextOffset == geometry.Offset && geometry.NextOffset == marker.Offset)
                 {
                     windows.Add((i, name));
                     continue;
                 }
 
-                if (i + 1 < Records.Count && TryGetWindowCandidateWithInlineGeometry(Records[i], Records[i + 1], out name))
+                if (i + 1 < FlatRecords.Count && TryGetWindowCandidateWithInlineGeometry(FlatRecords[i], FlatRecords[i + 1], out name))
                     windows.Add((i, name));
             }
             return windows;

@@ -1,0 +1,5 @@
+Content of the Origin file
+
+The content of this project is empty. There are no folders, and no worksheet, matrices, graphs, or notes.
+
+This is the reference .opju file for all other files in this folder.

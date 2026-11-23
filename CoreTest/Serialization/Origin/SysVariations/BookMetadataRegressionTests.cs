@@ -9,7 +9,7 @@ namespace Altaxo.Serialization.Origin.SysVariations
     {
         private static byte[] ReadFixture()
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "NumberOfBooks", "OneBookOneSheetTwoColumns_3MoreBooks.opju");
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfBooks", "OneBookOneSheetTwoColumns_3MoreBooks.opju");
             return File.ReadAllBytes(path);
         }
 

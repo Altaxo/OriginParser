@@ -15,18 +15,17 @@ namespace Altaxo.Serialization.Origin.SysVariations
         [InlineData("OneBookOneSheetFiveColumns_A_B_C_D_E.opju", new string[] { "🔥Firefly🔥", "Århus", "München", "Español", "Résumé" })]
         public void ExpectComment(string shortFileName, string[] expectedComments)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "ColumnComment", shortFileName);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "ColumnComment", shortFileName);
             using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
+            Assert.Equal("4.3683", parser.FormatVersion);
 
-            Assert.Single(parser.Books);
-            var book = parser.Books[0];
+            var book = Assert.Single(parser.Books);
             Assert.Equal("Book1", book.Name); // named 'Book1'
             Assert.Equal("Ößberg", book.LongName);
             Assert.Equal("Meßfolder", book.FolderName);
 
-            Assert.Single(book.Sheets);
-            var sheet = book.Sheets[0];
+            var sheet = Assert.Single(book.Sheets);
             Assert.Equal("Äalesund", sheet.Name);
             var columns = sheet.Columns;
             Assert.Equal(5, columns.Count);

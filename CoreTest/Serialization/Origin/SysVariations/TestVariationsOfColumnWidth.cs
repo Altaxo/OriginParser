@@ -13,9 +13,10 @@ namespace Altaxo.Serialization.Origin.SysVariations
         [InlineData("OneBookOneSheetTwoColumns_B27.opju", 31, 27)]
         public void ExpectWidth(string shortFileName, double widthA, double widthB)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "ColumnWidth", shortFileName);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "ColumnWidth", shortFileName);
             using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
+            Assert.Equal("4.3683", parser.FormatVersion);
 
             Assert.Single(parser.Books);
             var book = parser.Books[0];
@@ -95,7 +96,7 @@ namespace Altaxo.Serialization.Origin.SysVariations
 
         private static byte[] ReadMixedLayoutFixture()
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "IndexOfXColumn", "OneBookOneSheetNineDoubleColumnsXAtC.opju");
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "IndexOfXColumn", "OneBookOneSheetNineDoubleColumnsXAtC.opju");
             return File.ReadAllBytes(path);
         }
     }

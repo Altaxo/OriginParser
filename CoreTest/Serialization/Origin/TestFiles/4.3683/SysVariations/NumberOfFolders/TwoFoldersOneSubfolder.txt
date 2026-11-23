@@ -1,0 +1,9 @@
+Content of the Origin file
+
+The project contains two folders, one folder 'Überlingen' and another folder 'München'. The folder 'München' contains also one subfolder 'Äsund'. Besides this, there are no worksheets, matrices, graphs, or notes.
+
+Changes with respect to the reference file 'NoFolders.opju':
+- add folder 'Überlingen'
+- add folder 'München'
+- added subfolder 'Äsund' in folder 'München'
+

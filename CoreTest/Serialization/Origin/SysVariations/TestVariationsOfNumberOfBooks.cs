@@ -13,9 +13,10 @@ namespace Altaxo.Serialization.Origin.SysVariations
         [InlineData("OneBookOneSheetTwoColumns_3MoreBooks.opju", new string[] { "Überlingen", "Überlingen", "Überlingen\\Grüezi", "" }, new string[] { "Biro", "Strasse", "Kitcat", "Cacao" }, new string[] { "Bauerfeind", "Köln", "Español", "✨Sparkle✨" }, new string[] { "Änderung", "Piñata", "🔥Firefly🔥", "Århus" })]
         public void ExpectNumberOfBooks(string shortFileName, string[] expectedFolderNames, string[] expectedBookNamesShort, string[] expectedBookNamesLong, string[] expectedSheetNames)
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "NumberOfBooks", shortFileName);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfBooks", shortFileName);
             using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
+            Assert.Equal("4.3683", parser.FormatVersion);
 
             Assert.Equal(expectedFolderNames.Length, expectedBookNamesShort.Length); // we expect the expected number of books
             Assert.Equal(expectedFolderNames.Length, expectedBookNamesLong.Length); // we expect the expected number of books

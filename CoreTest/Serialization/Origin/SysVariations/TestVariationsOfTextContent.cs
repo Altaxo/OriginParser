@@ -20,9 +20,10 @@ namespace Altaxo.Serialization.Origin.SysVariations
             IReadOnlyList<string> cB = new List<string> { "Öhrig", "A very long text with spaces inbetween", "Text with the special chars !?|µ€", "Greek characters: Ταξ" };
 
 
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "SysVariations", "TextContent", shortFileName);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "TextContent", shortFileName);
             using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
+            Assert.Equal("4.3683", parser.FormatVersion);
 
             Assert.Single(parser.Books);
             var book = parser.Books[0];

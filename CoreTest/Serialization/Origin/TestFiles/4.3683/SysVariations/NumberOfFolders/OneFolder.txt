@@ -1,0 +1,7 @@
+Content of the Origin file
+
+The project contains one folder 'Überlingen'. Besides this, there are no worksheets, matrices, graphs, or notes.
+
+Changes with respect to the reference file 'NoFolders.opju':
+- add folder 'Überlingen'
+
