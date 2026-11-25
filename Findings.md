@@ -589,15 +589,15 @@ signature of a worksheet, which a matrix sheet description does not match.
 **Where:** the payload of the `PrvwOPJU` record, behind the eight marker bytes.
 
 **Shape:** the marker record is `81 0A` followed by `PrvwOPJU` and an 8-byte little-endian offset of the
-preview image table, so its declared length `0x0A` is six bytes short of the 16-byte payload. In
-`OneNote.opju` and `TwoNotes.opju` those eight bytes are all zero: the project contains no preview image
-at all, therefore it has neither an image table nor a single `89 50 4E 47` PNG signature anywhere. Both
-files hold only notes windows, which matches the observation that every fixture with a preview image
-contains at least one worksheet, matrix or graph window.
+preview image table, so its declared length `0x0A` is six bytes short of the 16-byte payload. In `OneNote.opju`,
+`TwoNotes.opju` and the five variations of `SysVariations\NumberOfFolders` those eight bytes are all zero: the project
+contains no preview image at all, therefore it has neither an image table nor a single `89 50 4E 47` PNG signature
+anywhere. Those files hold only notes or folder windows, which matches the observation that every fixture with a
+preview image contains at least one worksheet, matrix or graph window.
 
-**Parser:** `ParseIntoRecords` only calls `FindIndexedPngs` when the pointer is non-zero. A zero pointer is
-a missing image table, not a truncated one, so it must not be reported as an invalid table; scanning simply
-continues behind the marker record.
+**Parser:** `OriginOpjuParser.RegisterEmbeddedImages` and `OriginOpjuRecordParser.ReadImageTable` both skip the image
+table when the pointer is zero. A zero pointer is a missing image table, not a truncated one, so it must not be reported
+as an invalid table; scanning simply continues behind the marker record.
 
 ---
 
@@ -699,9 +699,10 @@ cell values of the TextNumeric column (`Müller`, `Meier`, `Schultze`, `Lampe`) 
 record looks like the announcement of a TextNumeric data block. The internal structure of the string list is
 not decoded yet.
 
-**Not every envelope states a count:** 64 further records of the same shape hold the filler
-`22 22 22 22 22 22 22 22` in the count field instead of a length (49 of tag `0x9B`, 15 of tag `0x9D`), so the
-blocks of those datasets cannot be bounded this way.
+**Not every envelope states a count:** 68 further records of the same shape hold the filler
+`22 22 22 22 22 22 22 22` in the count field instead of a length (51 of tag `0x9B`, 17 of tag `0x9D`), so the
+blocks of those datasets cannot be bounded this way. The section two further down shows how their end is
+computed from the items instead.
 
 **The eight bytes behind the count** are a function of the block: for blocks shorter than eight bytes they are
 the block content repeated cyclically to eight bytes (192 of the 196 cases with a count below 8), for longer
@@ -712,3 +713,298 @@ unknown.
 regions behind the records of tag `0x95` are not recognized as envelopes yet and are still one unknown region
 each, although the same rule bounds them; the second block behind them is the first place where the strings of
 a sheet can be read.
+
+---
+
+## The end of a value block follows from its items when the envelope states no length
+
+**Where:** the 68 value blocks behind an envelope that holds the filler `22 22 22 22 22 22 22 22` in its count
+field (51 envelopes of tag `0x9B`, 17 of tag `0x9D`), and - as a cross check - the 411 blocks that do state a
+length.
+
+**Shape:** a value block never stores the type of its items. It stores
+
+1. the kind byte, `05` for the data of a column and `04` for the strings of a text numeric column (all 68
+   filler length blocks start with `05`). The kind byte does not determine the item type: the block of a
+   TextNumeric column holds both kinds, so the kind must not be tied to the type.
+2. the number of items as a variable length integer, seven bits per byte, the least significant group first,
+   the high bit of every byte but the last set.
+3. the items.
+
+The numeric item types store their values in runs, and every run is introduced by a control value that is read
+as a variable length integer again:
+
+* an even control value `c` announces a run of `c / 2` equal values, and the value itself is stored once;
+* an odd control value `c` announces a run of `c / 2 + 1` different values.
+
+A control value of zero, and a run that would walk past the number of items, does not occur in the corpus. How
+the values themselves are stored depends on the item type:
+
+* **Text** (base `0x21` or `0x20`, width `0x32`) does not use runs at all: it stores exactly one length prefixed
+  string per row, the length byte below `0x80`, an empty cell is the length `00`.
+* **Single** (base `0x03`, width `0x04`) stores the four raw bytes of every value. A run of equal values stores
+  those four bytes once, a run of different values stores `4 * count` raw bytes with no marker byte in front of
+  them.
+* **Double** (width `8`) introduces a run of equal values by one marker byte: `0x65` is an empty cell with no
+  further bytes, every other tag satisfies `(tag - 8) % 9 == 0` and `(tag - 8) / 9` is the number of stored
+  high order bytes of the value (one to eight). A run of different values starts with `0x0C`, and behind it
+  every value is the difference to the previous one: one pair byte introduces two values, the low nibble the
+  first, and the three low bits of a nibble are the byte count of the difference, one more when the fourth bit
+  of the nibble is set.
+* **Integers** (width `1`, `2` or `4`) store their values with a width dependent encoding, in runs of equal values
+  and in runs of different ones alike. The section "Integer values are stored with a width dependent encoding" at
+  the end of this document describes it and shows the evidence.
+
+**The type of the items comes from the parent description in front of the envelope.** The record of tag `0x85`
+with a payload of one byte (signed) or three bytes (unsigned) announces the width of an element, the payload
+being one of `01`, `02`, `04`, `08`, `0x0A`, `0x10`, `0x32`. Tag `0x85` is used for other properties as well -
+the float `1.0` is stored as `85 02 F0 3F` - so the payload has to be checked. In front of the width record
+stands the type header: a record of tag `0x81` or `0x86` with at least four payload bytes whose third is `03`
+announces the base type in the first and the sub type in the second payload byte, while a record of tag `0x82`
+or `0x87` with three payload bytes whose second is `03` announces the sub type only and leaves the base type
+open. The mapping is: width `8` with base `0x01` or `0x10` and sub type `0x40`..`0x6F`, or with no base type
+and sub type `0x50` or `0x60`, is a Double; (`0x21`, `0x32`) and (`0x20`, `0x32`) are Text; (`0x21`, `0x0A`) is TextNumeric;
+(`0x03`, `0x04`) is Single; (`0x01`, `0x10`) is a complex number; (`0x01`, `0x04`), (`0x03`, `0x02`) and
+(`0x21`, `0x01`) are the signed or unsigned integers of width 4, 2 and 1. The rule covers the corpus well: all
+68 filler length blocks get a usable item type, while of the 411 blocks
+that state a length 36 have no plausible width record in front of them and 36 more classify as unknown -
+which does not matter, because the envelope bounds those.
+
+**What is behind the block** is fixed per envelope tag, which is how the walking rules were checked for the
+blocks without a stated length. Behind a block of tag `0x9B` always come the four bytes `02 01 00 0A`, behind a
+block of tag `0x9D` always the two bytes `00 00`, and behind the single block of tag `0x8B` the same two bytes;
+all of them are followed by zero padding, and at the end of a data column section by the terminator
+`00 00 00 00 00 0A 00` described in the next section. All 563 blocks of those three tags follow this pattern.
+A record tag is never zero, so skipping the padding cannot run into a record. The region behind a block of tag
+`0x95` is the string pool of the sheet, a length prefixed run closed by `0A`, and is not decoded.
+
+**Verification:** walking the items reproduces the end announced by the envelope wherever both are available.
+Reading every data column of the corpus (see the next section) yields 607 value blocks, 509 of them bounded by
+the count of their envelope and 98 bounded by their items alone: 44 Text, 26 Single and 28 integer blocks. All
+509 walked blocks agree with their envelope, and every one of the 98 blocks without a stated length ends exactly
+where the fixed region behind it begins. `SysVariations/DeserializedDataType/OneBookOneSheetThreeNumericColumns_Int32_Double_Double.opju`
+shows the whole chain: the parent description at `0xE5`, the envelope of tag `0x9B` at `0x116` with the filler in
+its count field, the block `0A 05 27 4E 00` from `0x130` to `0x135` - 39 items, one run of 39 equal values, the
+value stored as the single byte `00` - and the region `02 01 00 0A` from `0x135` on.
+
+**Parser:** `ReadValueBlock` reads the kind byte and the item count, `GetItemDescriptor` determines the item
+type from the children of the parent record, and `WalkValueBlockItems` walks the runs of Text, Single, Double
+and integer items. When the envelope states a length and the walk agrees, the block is bounded by both; when
+they disagree an `InvalidDataException` is thrown. When the envelope states no length and the encoding of the
+items is not self-terminating - TextNumeric, complex numbers, or a descriptor that could not be read - a
+`NotSupportedException` is thrown instead of guessing the end.
+
+**Not known yet:** whether the repeated value of an integer run is a plain or a zigzag encoded variable length
+integer (only non-negative values and the missing value occur), and why the empty complex block of 30 rows,
+`05 1E 3C 65 64`, holds the two bytes `65 64` behind its run control value.
+
+---
+
+## The data column section holds all data columns of the project
+
+**Where:** behind the project description records. `ParseIntoRecords` calls `ReadDataColumnSection` once, at the
+offset of the first data column, and that one call reads every data column of the project.
+
+**Shape:** the data columns follow each other directly, separated only by a run of zero bytes, and a fixed
+terminator closes the section:
+
+```text
+DataColumnSection := Padding? DataColumn ( Padding DataColumn )* Padding Terminator
+DataColumn        := ParentDescription Envelope ValueBlock RunBehindBlock Padding
+RunBehindBlock    := LengthByte <that many bytes> SeparatorByte
+Terminator        := 00 00 00 00 00 0A 00
+```
+
+**The break criterion:** a record tag is never `00`, so the first non-zero byte behind a data column is either the
+tag of the parent description of the next column or `0A`, which can only be the `0A` of the terminator - the five
+zero bytes in front of it are part of that terminator. Nothing else can follow a data column, so the section is
+read column by column until the terminator is reached, without any resynchronization. The 13 projects of the corpus
+without a data column hold the terminator alone.
+
+**Padding and runs:** the run behind a block is `02 01 00 0A` behind an envelope of tag `0x9B`, `00 00` behind tag
+`0x9D` and behind the single envelope of tag `0x8B`, and the length prefixed string pool of the sheet behind tag
+`0x95`. The padding behind that run is three bytes for tags `0x9B` and `0x95` and two bytes for tags `0x9D` and
+`0x8B`, both in front of the next column and in front of the terminator.
+
+**Example:** in `SysVariations/DeserializedDataType/OneBookOneSheetThreeNumericColumns_Int32_Double_Double.opju`
+the parent descriptions of the columns Book1_A, Book1_B and Book1_C start at `0xE5`, `0x13C` and `0x18B`. Behind the
+block of the last column come the run `00 00` at `0x1D6` and the padding `00 00` at `0x1D8`, the terminator runs
+from `0x1DA` to `0x1E0`, and the window description of the sheet starts at `0x1E1`.
+
+**Envelope tags:** of the 607 value blocks of the corpus 343 sit behind an envelope of tag `0x9B`, 219 behind
+`0x9D`, 44 behind `0x95` and one behind `0x8B`. That single one is at `0x171` of
+`SysVariations/ValueType/OneBookOneSheetThreeDoubleColumns_Numeric_Binary_Numeric.opju`, in front of the block of
+the only dataset whose element width record has three payload bytes (`85 03 01 00 08`), i.e. the dataset with an
+unsigned element type; behind its block the run is empty, exactly as behind tag `0x9D`.
+
+**Number of columns:** the projects of the corpus hold 0 data columns in 13 files, 1 in 124, 2 in 16, 3 in 33, 4 in
+7, 5 in 18, 6 in 2, 7 in 1, 8 in 2, 9 in 13, 10 in 1, 12 in 1, 24 in `WksThreeGroups.opju` and 36 in
+`WksDifferentDiagramAssoc.opju`.
+
+**Parser:** `ReadDataColumnSection` loops over `ReadDataColumn`, which reads one parent description, its envelope,
+the value block and the run behind the block. `ReadRunBehindValueBlock` checks the length, the content and the
+separator byte of that run against the tag of the envelope and throws an `InvalidDataException` for any other
+shape. The padding and the terminator are emitted as one unknown region so that the record list stays an exact
+partition of the file.
+
+---
+
+## Integer values are stored with a width dependent encoding
+
+**Where:** the runs of the 28 integer value blocks of the corpus (element width `1`, `2` or `4`). None of them
+announces a byte count in its envelope, so their end has to follow from the items alone.
+
+**Shape:** the encoding of a value depends on the element width, and it is the same for the single value of a run
+of equal values and for every value of a run of different values:
+
+| element width | encoding of one value |
+|---|---|
+| 1 | the raw byte |
+| 2 | the two raw bytes, little endian |
+| 4 | a variable length integer, seven bits per byte, the least significant group first |
+
+**Example:** `Matrix2x3OfDifferentTypes.opju` has one column of every numeric type, all with six rows and the run
+control value `0B`, which announces six different values. The values of the Int16 column are the twelve bytes
+`0B 00 0C 00 15 00 16 00 1F 00 20 00`, those of the SByte column the six bytes `0B 0C 15 16 1F 20`, and those of the
+Int32 column the six variable length integers `16 18 2A 2C 3E 40` (22, 24, 42, 44, 62, 64). The blocks of the UInt16
+and UInt32 columns are shaped the same way.
+
+**Missing values** are stored as all bits set, which is also what shows that the encoding of width 4 is a variable
+length integer and not four raw bytes: in `WksDifferentNumericColumns.opju` the UInt16 column stores the missing
+value as the two bytes `FF FF` - a variable length integer would need three bytes at that place - while the UInt32
+column stores it as the five bytes `FF FF FF FF 0F`.
+
+**Verification:** every one of the 28 integer blocks walks to exactly the byte where the fixed region behind its
+block begins, and the 509 blocks that do state a byte count agree with their envelope.
+
+**Parser:** `WalkValueBlockItems` reads the values of an integer run according to the element width of the dataset
+descriptor; an element width other than `1`, `2` or `4` throws an `InvalidDataException`.
+
+---
+
+## The image table indexes the preview images of the project
+
+**Where:** the eight bytes behind the `PrvwOPJU` marker record announce the absolute offset of the image table. The table
+stands near the end of the file and the images it lists stand in front of it: in every one of the 226 files of the
+corpus that have a table, the last image ends between `0xCD` and `0x3D0` bytes in front of the table, and between the
+table and the end of the file stand between `0x6C` and `0x1871` bytes.
+
+**Shape:** the table is 16 header bytes followed by 16 bytes per image:
+
+| offset in the table | content |
+|---|---|
+| 0 | the number of images, 64 bit little endian |
+| 8 | four bytes that hold zero in every file of the corpus |
+| 12 | the byte count of the entries, always 16 times the number of images |
+| 16 + 16\*i | the absolute offset of image *i*, 64 bit little endian |
+| 16 + 16\*i + 8 | the length of image *i*, 64 bit little endian |
+
+Nothing in front of an image announces it, so the pointer of the marker record is the only way to find the images. Every
+entry frames a complete PNG image: it starts with the signature `89 50 4E 47 0D 0A 1A 0A` and ends with the IEND chunk
+`00 00 00 00 49 45 4E 44 AE 42 60 82`.
+
+**Example:** the table of `OneWorksheet.opju` at offset `0x3985` is `01 00 00 00 00 00 00 00 00 00 00 00 10 00 00 00
+CC 09 00 00 00 00 00 00 EB 2E 00 00 00 00 00 00`: one image, `0x10` bytes of entries, the image at `0x9CC` which is
+`0x2EEB` bytes long.
+
+**The entries need not be in file order:** in 10 files of the corpus the entries are not sorted by their offset, e.g.
+`TwoWorksheets.opju` or `SysVariations\NumberOfWindows\OneEmptyWorksheet_OneMatrix.opju`. The images of one project
+never overlap, and they are not adjacent to each other: consecutive images stand between `0x6E3` and `0x27E2` bytes
+apart, so the bytes between two images belong to other records of the file.
+
+**Verification:** 226 of the 233 files have a table; the other 7 hold only notes or folder windows and their pointer is
+zero. The tables list 257 images in total, at most 9 in one file (`Matrix2x3OfDifferentTypes.opju`). Every entry of
+every table frames a PNG image, no two entries of a table overlap, and every image stands behind every record that the
+sequential read produces.
+
+**Parser:** `ReadImageTable` reads the table and throws an `InvalidDataException` for a non-zero reserved field, for a
+byte count of the entries that does not match their number, for an entry that does not frame a PNG image, and for
+overlapping entries; a zero pointer is a missing table and is accepted. It returns the images as `PngRecord`s whose
+payload is a complete PNG file, sorted by ascending offset, and the table itself as an `ImageTableRecord`. The images
+are appended where the window section meets them (see the section about the window section); `AppendImageTableRecord`
+appends the table behind the records of the sequential stream, and a file that stores its image table inside the region
+the sequential read covers is rejected, because those bytes would then belong to two records.
+
+---
+
+## The window section follows the data column section
+
+**Where:** at the first byte behind the terminator of the data column section. `ParseIntoRecords` calls
+`ReadWindowSection` at that offset, so the section is entered without searching for it.
+
+**Shape:** the section either starts with the description of a window or is empty:
+
+```text
+WindowSection := WindowDescription | Terminator
+Terminator    := 00 00 00 00 00 0A 00
+```
+
+**The criterion:** in 226 of the 233 files of the corpus the byte behind the data column terminator is the tag `0x80`
+of a window description, whose declared length is between `0x73` and `0x7f`. In the remaining 7 files that byte is
+`00`, and a record tag is never `00`, so those seven bytes can only be the padding and the terminator of an empty
+section: the terminator is a *generic* section terminator and not something the data column section introduced. The 7
+files are `SysVariations/NumberOfFolders/{NoFolder,OneFolder,TwoFolders,TwoFoldersOneSubfolder,TwoFoldersTwoSubfoldersOneSubfolder}.opju`
+and `SysVariations/NumberOfWindows/{OneNote,TwoNotes}.opju` - the windows of those projects are folders or notes, and a
+notes window has no description with a name field (see the notes section above).
+
+**Evidence for the generic terminator:** in the five folder projects the empty window section is followed by
+`00 0A 00 00 00 00 0A 00` and by the project tree section of the folders, which starts with
+`80 13 9D 10 <GUID> <GUID> B5 0B "ResultsLog" 00 0A` and is itself closed by the same seven terminator bytes.
+
+**Framing of a description:** the tag is `0x80` in all 226 descriptions, and their declared lengths are `0x73` (19
+times), `0x76` (16), `0x77` (157), `0x79` (4), `0x7A` (4), `0x7E` (2) and `0x7f` (24). Every one of them is above
+`MaxTLVLength` (`0x60`), which is what tells a window description apart from a plain record at that place. The payload
+is the name field `<field length> 00 00 <name>` - the field length counts its own two zero bytes but *not* its length
+byte, so the field spans `field length + 1` bytes - then the child records, then the trailing block. The name bytes are
+printable ASCII in every description.
+
+**The child run:** the descriptions hold 6, 7, 8 or 9 child records (8 in 223 of them). Their run ends at the first
+byte that cannot start a plain record which still fits into the description: in 225 descriptions that byte is not a
+record tag at all, and in `OneWorksheetWithTwoSheets.opju` it is the tag `0x86` whose length byte `0xC0` is far above
+`MaxTLVLength`. The trailing block is 23..52 bytes long (25 bytes in 218 descriptions) and always closes with the
+record `<0x8B|0x9B> 04 FF 7F 00 00`, i.e. with the six closing bytes already described in the section about the long
+name of a window.
+
+**Every window is closed by its preview image:** no byte in front of a description announces the next one - neither the
+description nor any record behind it holds an offset or a length that points further - so the image table is the only
+landmark that leads on from one description to the next. A window entry and the section are
+
+```text
+WindowEntry := WindowDescription Content PreviewImage 0A
+WindowSection := ( WindowEntry+ Terminator ) | Terminator
+```
+
+The table holds exactly one entry per window description: the 226 projects with window descriptions have 257
+descriptions and 257 images, and the 7 projects without descriptions have no image table at all. The *k*-th description
+in file order is closed by the *k*-th image **in offset order** - the order of the table entries is not the order of
+the windows, so the entries have to be sorted by their offset first. In
+`SysVariations/NumberOfWindows/OneEmptyWorksheet_OneMatrixOneWorksheet.opju` the table lists the offsets `0x5DEA`,
+`0x826` and `0x3B6E`, while the descriptions stand at `0x14C`, `0x33C5` and `0x5643`: sorted, the image at `0x826`
+closes the description at `0x14C`, the image at `0x3B6E` closes the one at `0x33C5`, and the image at `0x5DEA` closes
+the one at `0x5643`.
+
+**Verification of the rule:** for every one of the 257 windows, the image that closes its description stands behind the
+end of the description, the byte behind the image is the image end marker `0A`, and the next description starts exactly
+one byte behind that marker. After the last image of a project no further description appears, and all 226 projects
+hold the eight bytes `0A 00 00 00 00 00 0A 00` there: the end marker of the last image followed by the generic section
+terminator. The last image of a project always ends between `0xCD` and `0x3D0` bytes in front of the image table, so
+the table always stands behind the terminator of the window section.
+
+**The content between a description and its image** is between `0x662` and `0x2764` bytes long and is not framed: it
+starts with the long name and comment block `<length byte> <long name> 0D 0A <comment> 00 0A` and continues with storage entries that
+are not TLV records in the sense of the sequential read, e.g. `1B 01 0B "SYSTEM" ...` or `C4 01 01 0B "Script" ...`.
+That region is therefore reported as an unknown region until its framing is known.
+
+**Parser:** `ReadWindowSection` walks the windows of the section. It accepts the terminator of an empty section, and
+otherwise calls `ReadWindowRecord` for every window, consumes the preview image that closes it and continues behind the
+`0A` behind that image. It throws an `InvalidDataException` if a window description has no preview image left, if the
+preview image of a window stands inside its description, if the byte behind a preview image is not `0A`, if the section
+is not terminated behind the last preview image, or if the section closes before all preview images of the project are
+used. `ReadWindowRecord` itself throws for a declared length that is not
+above `MaxTLVLength` or is above `MaxParentLength`, for a payload that does not start with the name field, for a name
+that does not fit or holds a non printable byte, for a description with fewer than four child records, for a trailing
+block shorter than its closing record, and for a description that does not close with `<0x8B|0x9B> 04 FF 7F 00 00`.
+A window becomes a `WindowRecord` holding the name and its child records, and its preview image is emitted as a
+`PngRecord` at the place where it closes the window, so the record list stays an exact partition of the file in
+ascending offset order. The terminator of the section is emitted as an unknown region. The resynchronizing reader of
+the old parser recognizes the same records wherever it meets them (see the section about window description records).
