@@ -16,13 +16,26 @@ namespace Altaxo.Serialization.Origin
             var dir = new DirectoryInfo(GetTestFilesDirectory());
             var files = dir.GetFiles("*.opju", SearchOption.AllDirectories);
 
+            // Collects the failure of every file instead of stopping at the first one, so that one run shows all
+            // fixture files that are not yet understood by the parser.
+            var failures = new List<string>();
+
             foreach (var file in files)
             {
-                using var stream = file.OpenRead();
-                var parser = new OriginOpjuRecordParser();
-                parser.ParseIntoRecords(stream);
-                Assert.Equal("4.3683", parser.FormatVersion);
+                try
+                {
+                    using var stream = file.OpenRead();
+                    var parser = new OriginOpjuRecordParser();
+                    parser.ParseIntoRecords(stream);
+                    Assert.Equal("4.3683", parser.FormatVersion);
+                }
+                catch (Exception ex)
+                {
+                    failures.Add($"{file.FullName}: {ex.Message}");
+                }
             }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine + Environment.NewLine, failures));
         }
 
         /// <summary>
@@ -520,6 +533,485 @@ namespace Altaxo.Serialization.Origin
 
             var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
             Assert.Contains("overlap", ex.Message);
+        }
+
+        /// <summary>
+        /// A notes window is not described by a window description: its name and its text stand in the note and folder
+        /// section behind the window section, where one entry per notes window follows the window section. The declared
+        /// length of the description of an entry ends one byte before the name record of the entry, so the tag byte of the
+        /// name record is the last byte the declared length counts.
+        /// </summary>
+        [Theory]
+        [InlineData(@"SysVariations\NumberOfWindows\OneNote.opju", "Lenja")]
+        [InlineData(@"SysVariations\NumberOfWindows\TwoNotes.opju", "Lenja,Lissabon")]
+        [InlineData(@"SysVariations\NumberOfWindows\OneEmptyWorksheet_OneNote.opju", "Lenja")]
+        [InlineData(@"SysVariations\NumberOfWindows\OneEmptyWorksheet_OneMatrixOneWorksheetOneNote.opju", "Lenja")]
+        public void NotesOfTheProjectAreReadInFileOrder(string file, string expectedNames)
+        {
+            var records = ParseFixtureFile(file);
+            var notes = records.OfType<OriginOpjuRecordParser.NoteRecord>().ToList();
+
+            Assert.Equal(expectedNames.Split(','), notes.Select(n => n.Name));
+            Assert.All(notes, note => Assert.True(note.NextOffset <= records.First(r => r is OriginOpjuRecordParser.ResultsLogRecord).Offset, file + ": a notes entry stands behind the entry of the results log."));
+        }
+
+        /// <summary>
+        /// The entry of a notes window holds its name and its text, both framed by their byte count and closed by a
+        /// single 0A byte, and the block that closes the entry behind them. The text keeps the line feeds it holds in the
+        /// file, and the byte count of the name and of the text counts their terminating zero byte.
+        /// </summary>
+        [Fact]
+        public void NoteEntryHoldsNameAndTextOfTheNotesWindow()
+        {
+            var records = ParseFixtureFile(Path.Combine("SysVariations", "NumberOfWindows", "OneNote.opju"));
+            var note = Assert.Single(records.OfType<OriginOpjuRecordParser.NoteRecord>());
+
+            Assert.Equal("Lenja", note.Name);
+            // The line feeds of the text are stored as they are: two lines of this note are closed by CRLF, the third by
+            // LF alone.
+            Assert.Equal("Kassel\r\nThis is the note window L_e_n_j_a\nThis is content inside the notes window:\r\nHere a second line.", note.Text);
+
+            // The entry is one record: its description, its name, its text and the closing block of 63 bytes.
+            Assert.Equal(0x80, note.Tag);
+            Assert.Equal(new byte[] { 0x3D }, note.Payload.Span[^63..^62].ToArray());
+            Assert.Equal(new byte[] { 0x00, 0x0A }, note.Payload.Span[^2..].ToArray());
+        }
+
+        /// <summary>
+        /// Behind the notes entries stands the entry of the project in the results log, closed by the terminator of the
+        /// section and followed by the project tree. Every project of the fixture corpus holds exactly one entry in the
+        /// results log with the name ResultsLog and an empty text, and exactly one project tree. The byte count of the tree
+        /// announces exactly the byte run up to the image table of the project: in every one of the 212 projects of the
+        /// SysVariations folder that holds an image table, the tree ends where the table starts.
+        /// </summary>
+        [Fact]
+        public void EveryProjectHoldsOneResultsLogEntryAndOneProjectTree()
+        {
+            var dir = new DirectoryInfo(GetTestFilesDirectory());
+            var files = dir.GetFiles("*.opju", SearchOption.AllDirectories);
+
+            foreach (var file in files)
+            {
+                using var stream = file.OpenRead();
+                var records = new OriginOpjuRecordParser().ParseIntoRecords(stream).ToList();
+
+                var resultsLog = Assert.Single(records.OfType<OriginOpjuRecordParser.ResultsLogRecord>());
+                Assert.Equal("ResultsLog", resultsLog.Name);
+                Assert.Equal(string.Empty, resultsLog.Text);
+
+                var terminator = Assert.Single(records.OfType<OriginOpjuRecordParser.NoteSectionTerminatorRecord>());
+                Assert.Equal(resultsLog.NextOffset, terminator.Offset);
+
+                var tree = Assert.Single(records.OfType<OriginOpjuRecordParser.ProjectTreeRecord>());
+                Assert.Equal(terminator.NextOffset, tree.Offset);
+                Assert.True(tree.NextOffset <= file.Length, file.Name + ": the project tree reaches behind the end of the file.");
+
+                // The byte count of the tree counts one byte more than the run behind it, like the length byte of a
+                // parent record, and it ends where the image table of the project starts.
+                Assert.Equal(tree.DeclaredLength + 1, tree.Length);
+
+                var table = records.OfType<OriginOpjuRecordParser.ImageTableRecord>().SingleOrDefault();
+                if (table is not null)
+                    Assert.Equal(table.Offset, tree.NextOffset);
+            }
+        }
+
+        /// <summary>
+        /// The project tree is the only place that names the folders of the project and the books, matrices, graphs and
+        /// notes they hold, so it is also the place where the sheet names of a project are declared. Its marker introduces
+        /// the block behind the byte count of the block.
+        /// </summary>
+        [Fact]
+        public void ProjectTreeIsIntroducedByItsMarker()
+        {
+            var records = ParseFixtureFile(Path.Combine("SysVariations", "NumberOfFolders", "TwoFoldersOneSubfolder.opju"));
+            var tree = Assert.Single(records.OfType<OriginOpjuRecordParser.ProjectTreeRecord>());
+
+            Assert.Equal(new byte[] { 0x0A, 0x80, 0x06, 0x04, 0xDE, 0x36, 0x10, 0x03, 0x89 }, tree.Payload.Span[4..13].ToArray());
+        }
+
+        /// <summary>
+        /// The notes entries of the section are recognized by their description, whose payload starts with 01. The tag byte
+        /// of the name record is the last byte the declared length of the description counts, so replacing it leaves an
+        /// entry whose name is nowhere to be found.
+        /// </summary>
+        [Fact]
+        public void NoteEntryWithoutNameRecordIsRejected()
+        {
+            var data = ReadFixtureBytes(Path.Combine("SysVariations", "NumberOfWindows", "OneNote.opju"));
+            var note = Assert.Single(ParseBytes(data).OfType<OriginOpjuRecordParser.NoteRecord>());
+
+            // The declared length of the description is stored in a single byte behind its tag, and the tag byte of the
+            // name record is the last byte it counts.
+            data[note.Offset + 1 + data[note.Offset + 1]] = 0x80;
+
+            var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+            Assert.Contains("name record", ex.Message);
+        }
+
+        /// <summary>
+        /// The entry of the results log is the last entry of the section, and it is the only entry whose name is
+        /// ResultsLog. An entry with another name is not the entry of the results log, so the section is not closed.
+        /// </summary>
+        [Fact]
+        public void SectionWithoutResultsLogEntryIsRejected()
+        {
+            var data = ReadFixtureBytes("OneWorksheet.opju");
+            var resultsLog = Assert.Single(ParseBytes(data).OfType<OriginOpjuRecordParser.ResultsLogRecord>());
+
+            // The name of the entry stands directly behind the payload of its description, which is framed by a single
+            // length byte.
+            data[resultsLog.Offset + 2 + data[resultsLog.Offset + 1]] = (byte)'X';
+
+            var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+            Assert.Contains("results log", ex.Message);
+        }
+
+        /// <summary>
+        /// The six zero bytes and the 0A byte that close the note and folder section are what tells the end of the section
+        /// apart from the description of another notes window, so a broken terminator leaves the section unterminated.
+        /// </summary>
+        [Fact]
+        public void NoteSectionWithoutTerminatorIsRejected()
+        {
+            var data = ReadFixtureBytes(Path.Combine("SysVariations", "NumberOfWindows", "TwoNotes.opju"));
+            var terminator = Assert.Single(ParseBytes(data).OfType<OriginOpjuRecordParser.NoteSectionTerminatorRecord>());
+
+            data[terminator.Offset + 6] = 0x00;
+
+            var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+            Assert.Contains("terminator of the note and folder section", ex.Message);
+        }
+
+        /// <summary>
+        /// The byte count of the project tree is only trustworthy together with the marker that introduces the block,
+        /// because the count is the only framing of the block.
+        /// </summary>
+        [Fact]
+        public void ProjectTreeWithoutMarkerIsRejected()
+        {
+            var data = ReadFixtureBytes("OneWorksheet.opju");
+            var tree = Assert.Single(ParseBytes(data).OfType<OriginOpjuRecordParser.ProjectTreeRecord>());
+
+            data[tree.Offset + 5] = 0x00;
+
+            var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+            Assert.Contains("marker of the project tree", ex.Message);
+        }
+
+        /// <summary>
+        /// A worksheet dataset is named book_column, so the two datasets Book1_A and Book1_B of this fixture become the
+        /// columns A and B of sheet 1 of the book Book1. The index of a column is the position it was read at.
+        /// </summary>
+        [Fact]
+        public void WorksheetDatasetsBecomeColumnsOfABook()
+        {
+            var parser = ParseFixture("OneWorksheet.opju");
+
+            var book = Assert.Single(parser.Books);
+            Assert.Equal("Book1", book.Name);
+
+            var sheet = Assert.Single(book.Sheets);
+            Assert.Equal(1, sheet.Number);
+            Assert.Equal(new[] { "A", "B" }, sheet.Columns.Select(c => c.Name));
+            Assert.Equal(new[] { "Book1_A", "Book1_B" }, sheet.Columns.Select(c => c.DatasetName));
+            Assert.Equal(new[] { 0, 1 }, sheet.Columns.Select(c => c.Index));
+            Assert.Equal(new[] { 1, 2 }, sheet.Columns.Select(c => c.ColIndex));
+            Assert.All(sheet.Columns, c => Assert.Equal(0, c.Sheet));
+
+            // The number of rows of a column is the number of items of its value block, which is the only count the
+            // dataset announces for the column.
+            var valueBlocks = ParseFixtureFile("OneWorksheet.opju").OfType<OriginOpjuRecordParser.ValueBlockRecord>().ToList();
+            Assert.Equal(valueBlocks.Select(b => (int)b.ItemCount), sheet.Columns.Select(c => c.NumRows));
+        }
+
+        /// <summary>
+        /// The number behind the at sign of a dataset name selects the sheet of the book, so the datasets Book1_A@2 and
+        /// Book1_B@2 are put into the second sheet while Book1_A and Book1_B stay in the first one.
+        /// </summary>
+        [Fact]
+        public void DatasetNameSuffixSelectsTheSheetOfTheBook()
+        {
+            var parser = ParseFixture("OneWorksheetWithTwoSheets.opju");
+
+            var book = Assert.Single(parser.Books);
+            Assert.Equal(new[] { 1, 2 }, book.Sheets.Select(s => s.Number));
+            Assert.All(book.Sheets, s => Assert.Equal(new[] { "A", "B" }, s.Columns.Select(c => c.Name)));
+            Assert.Equal(new[] { "Book1_A", "Book1_B", "Book1_A@2", "Book1_B@2" }, book.Sheets.SelectMany(s => s.Columns).Select(c => c.DatasetName));
+            // The sheet index of a column is zero-based, the sheet number in its dataset name is one-based.
+            Assert.Equal(new[] { 0, 0, 1, 1 }, book.Sheets.SelectMany(s => s.Columns).Select(c => c.Sheet));
+
+            // Every sheet numbers its own columns from the left, so the columns of the second sheet start at 0 again.
+            Assert.Equal(new[] { 0, 1, 0, 1 }, book.Sheets.SelectMany(s => s.Columns).Select(c => c.Index));
+        }
+
+        /// <summary>
+        /// The part in front of the underscore is the name of the book, so the datasets of Book1 and Book2 build two
+        /// books of the DOM, in the order in which their first dataset occurs in the file.
+        /// </summary>
+        [Fact]
+        public void DatasetsOfDifferentBooksBecomeSeparateBooks()
+        {
+            var parser = ParseFixture("TwoWorksheets.opju");
+
+            Assert.Equal(new[] { "Book1", "Book2" }, parser.Books.Select(b => b.Name));
+            Assert.All(parser.Books, book =>
+            {
+                var sheet = Assert.Single(book.Sheets);
+                Assert.Equal(new[] { "A", "B" }, sheet.Columns.Select(c => c.Name));
+            });
+        }
+
+        /// <summary>
+        /// A dataset whose descriptor announces 0x50 or 0x51 instead of 0x10 holds the cells of a matrix sheet, and its
+        /// name is the name of the matrix window instead of the name of a book and a column.
+        /// </summary>
+        [Fact]
+        public void MatrixDatasetsBecomeMatrixWindows()
+        {
+            var parser = ParseFixture("Matrix2x3OfDifferentTypes.opju");
+
+            Assert.Empty(parser.Books);
+            Assert.Equal(new[] { "MDouble", "MReal", "MShort", "MLong", "MChar", "MByte", "MUShort", "MULong", "MComplex" },
+                parser.Matrices.Select(m => m.Name));
+
+            Assert.All(parser.Matrices, matrix =>
+            {
+                var sheet = Assert.Single(matrix.Sheets);
+                Assert.Equal(0, sheet.Index);
+
+                var dataset = Assert.Single(matrix.Datasets);
+                Assert.Equal(matrix.Name, dataset.DatasetName);
+                Assert.Equal(string.Empty, dataset.Name);
+            });
+        }
+
+        /// <summary>
+        /// A project can hold worksheet and matrix datasets at the same time; the descriptor decides which dataset belongs
+        /// to the book and which one to the matrix.
+        /// </summary>
+        [Fact]
+        public void WorksheetAndMatrixDatasetsAreSeparated()
+        {
+            var parser = ParseFixture("OneWorksheetOneMatrix.opju");
+
+            var book = Assert.Single(parser.Books);
+            Assert.Equal(new[] { "A", "B", "C" }, book.Sheets[0].Columns.Select(c => c.Name));
+
+            var matrix = Assert.Single(parser.Matrices);
+            Assert.Equal("MBook1", matrix.Name);
+            Assert.Equal("MBook1", Assert.Single(matrix.Datasets).DatasetName);
+        }
+
+        /// <summary>
+        /// The second byte of the dataset descriptor announces the kind of the dataset, and nothing else in the dataset
+        /// does. A value that is neither 0x10 nor 0x50 or 0x51 leaves the kind of the dataset undecided.
+        /// </summary>
+        [Fact]
+        public void DatasetWithUnknownKindIsRejected()
+        {
+            var data = ReadFixtureBytes("OneWorksheet.opju");
+            var descriptor = ParseBytes(data).OfType<OriginOpjuRecordParser.ParentRecord>()
+                .SelectMany(parent => parent.Children)
+                .OfType<OriginOpjuRecordParser.TLVRecord>()
+                .First(record => record.Payload.Length == 4 && record.Payload.Span[0] == 0xCA && record.Payload.Span[1] == 0x10);
+
+            data[descriptor.Offset + 3] = 0x00;
+
+            var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+            Assert.Contains("unknown dataset kind", ex.Message);
+        }
+
+        /// <summary>
+        /// The name of a dataset is the only clue to the book, the column and the sheet it belongs to, so a name that is
+        /// not printable text cannot be used and is rejected.
+        /// </summary>
+        [Fact]
+        public void DatasetNameWithControlCharacterIsRejected()
+        {
+            var data = ReadFixtureBytes("OneWorksheet.opju");
+            var nameRecord = ParseBytes(data).OfType<OriginOpjuRecordParser.ParentRecord>()
+                .SelectMany(parent => parent.Children)
+                .OfType<OriginOpjuRecordParser.TLVRecord>()
+                .First(record => record.Text == "Book1_A");
+
+            data[nameRecord.Offset + 2] = 0x01;
+
+            var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+            Assert.Contains("control character", ex.Message);
+        }
+
+        /// <summary>
+        /// The child record that names the application which wrote the project tells the kind of a window: a graph holds
+        /// the name alone, so the only window of this fixture becomes a graph while no book and no matrix appears.
+        /// </summary>
+        [Fact]
+        public void GraphWindowBecomesGraphOfTheDOM()
+        {
+            var parser = ParseFixture(Path.Combine("SysVariations", "NumberOfWindows", "OneGraph.opju"));
+
+            var graph = Assert.Single(parser.Graphs);
+            Assert.Equal("Valencia", graph.Name);
+            Assert.Equal(2026, graph.CreationDate.Year);
+            Assert.True(graph.ModificationDate > graph.CreationDate);
+            Assert.Empty(parser.Books);
+            Assert.Empty(parser.Matrices);
+        }
+
+        /// <summary>
+        /// A worksheet without a single column announces itself only by its window description, so the description adds the
+        /// empty book to the DOM; the marker of its application names a worksheet, and no dataset contradicts it.
+        /// </summary>
+        [Fact]
+        public void WorksheetWithoutColumnsBecomesEmptyBook()
+        {
+            var parser = ParseFixture(Path.Combine("SysVariations", "NumberOfWindows", "OneEmptyWorksheet.opju"));
+
+            var book = Assert.Single(parser.Books);
+            Assert.Equal("Biro", book.Name);
+            Assert.Empty(book.Sheets);
+            Assert.NotEqual(default, book.CreationDate);
+            Assert.Empty(parser.Graphs);
+            Assert.Empty(parser.Matrices);
+        }
+
+        /// <summary>
+        /// The window section follows the data column section, so the book that the dataset names already exists when the
+        /// description of its window is read: the description adds the metadata of the window instead of a second book.
+        /// </summary>
+        [Fact]
+        public void WindowDescriptionRefinesTheBookOfTheDatasets()
+        {
+            var parser = ParseFixture("OneWorksheet.opju");
+
+            var book = Assert.Single(parser.Books);
+            Assert.Equal("Book1", book.Name);
+            Assert.Equal(new[] { "A", "B" }, book.Sheets[0].Columns.Select(c => c.Name));
+            Assert.NotEqual(default, book.CreationDate);
+            Assert.True(book.ModificationDate >= book.CreationDate);
+        }
+
+        /// <summary>
+        /// The description of a matrix window names the matrix that its datasets already announced, and the marker of the
+        /// application confirms that the window is a matrix instead of a worksheet.
+        /// </summary>
+        [Fact]
+        public void MatrixWindowKeepsTheMatrixOfTheDatasets()
+        {
+            var parser = ParseFixture("Matrix137x179.opju");
+
+            var matrix = Assert.Single(parser.Matrices);
+            Assert.Equal("MBook1", matrix.Name);
+            Assert.Single(matrix.Datasets);
+            Assert.NotEqual(default, matrix.CreationDate);
+            Assert.Empty(parser.Graphs);
+        }
+
+        /// <summary>
+        /// One project can hold a matrix window and two windows of worksheets without columns; the markers of the
+        /// applications tell them apart, and only the matrix holds datasets.
+        /// </summary>
+        [Fact]
+        public void EveryWindowOfTheProjectBecomesAnObjectOfTheDOM()
+        {
+            var parser = ParseFixture(Path.Combine("SysVariations", "NumberOfWindows", "OneEmptyWorksheet_OneMatrixOneWorksheet.opju"));
+
+            Assert.Equal(new[] { "Mira", "Biro" }, parser.Books.Select(b => b.Name));
+            Assert.All(parser.Books, book => Assert.Empty(book.Sheets));
+
+            var matrix = Assert.Single(parser.Matrices);
+            Assert.Equal("Aachen", matrix.Name);
+            Assert.Single(matrix.Datasets);
+        }
+
+        /// <summary>
+        /// The description of the window <c>Book1</c> of this fixture ends before its dates record, because the run of
+        /// child records stops where a plain record no longer fits into the description. No date can be read there, and
+        /// that is not an error.
+        /// </summary>
+        [Fact]
+        public void WindowWithoutDatesRecordKeepsNoDate()
+        {
+            var parser = ParseFixture("OneWorksheetWithTwoSheets.opju");
+
+            var book = Assert.Single(parser.Books);
+            Assert.Equal("Book1", book.Name);
+            Assert.Equal(default, book.CreationDate);
+            Assert.Equal(default, book.ModificationDate);
+        }
+
+        /// <summary>
+        /// The application marker is the only place inside a window description that announces the kind of the window, so
+        /// a description without it leaves the kind undecided.
+        /// </summary>
+        [Fact]
+        public void WindowWithoutApplicationMarkerIsRejected()
+        {
+            var data = ReadFixtureBytes("OneWorksheet.opju");
+            var marker = FindApplicationMarker(data);
+
+            // The name of the application stands at the end of the payload of the marker.
+            data[marker.Offset + 2 + 7] = 0x58;
+
+            var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+            Assert.Contains("application marker", ex.Message);
+        }
+
+        /// <summary>
+        /// The marker of a worksheet announces the kind of the window in the bytes in front of the application name, and
+        /// only the two byte pairs of the corpus are known for these bytes.
+        /// </summary>
+        [Fact]
+        public void WindowWithUnknownApplicationMarkerShapeIsRejected()
+        {
+            var data = ReadFixtureBytes("OneWorksheet.opju");
+            var marker = FindApplicationMarker(data);
+
+            data[marker.Offset + 2] = 0x00;
+
+            var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+            Assert.Contains("unknown shape", ex.Message);
+        }
+
+        /// <summary>
+        /// The dates of a window are two little-endian Julian day numbers, so a value that is no Julian day number of a
+        /// plausible date is reported instead of being turned into a meaningless timestamp.
+        /// </summary>
+        [Fact]
+        public void WindowWithImplausibleDateIsRejected()
+        {
+            var data = ReadFixtureBytes("OneWorksheet.opju");
+            var dates = ParseBytes(data).OfType<OriginOpjuRecordParser.WindowRecord>()
+                .SelectMany(window => window.Children)
+                .First(record => record is OriginOpjuRecordParser.TLVRecord tlv && tlv.Tag == 0x86 && tlv.Payload.Length == 0x10);
+
+            // The highest byte of the little-endian double of the creation date.
+            data[dates.Offset + 2 + 7] = 0x00;
+
+            var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+            Assert.Contains("Julian day", ex.Message);
+        }
+
+        /// <summary>Returns the child record of a window description that names the application which wrote the project.</summary>
+        static OriginOpjuRecordParser.TLVRecord FindApplicationMarker(byte[] data)
+        {
+            var applicationName = new byte[] { 0x4F, 0x52, 0x49, 0x47, 0x49, 0x4E };
+
+            return (OriginOpjuRecordParser.TLVRecord)ParseBytes(data).OfType<OriginOpjuRecordParser.WindowRecord>()
+                .SelectMany(window => window.Children)
+                .First(record => record is OriginOpjuRecordParser.TLVRecord tlv && tlv.Payload.Length >= applicationName.Length &&
+                    tlv.Payload.Span[^applicationName.Length..].SequenceEqual(applicationName));
+        }
+
+        /// <summary>Parses a fixture file and returns the parser, so that a test can inspect the DOM it built.</summary>
+        static OriginOpjuRecordParser ParseFixture(string relativePath)
+        {
+            var file = Path.Combine(GetTestFilesDirectory(), relativePath);
+            using var stream = File.OpenRead(file);
+            var parser = new OriginOpjuRecordParser();
+            parser.ParseIntoRecords(stream);
+            Assert.Equal("4.3683", parser.FormatVersion);
+            return parser;
         }
 
         static IReadOnlyList<OriginOpjuRecordParser.IRecord> ParseFixtureFile(string relativePath)

@@ -9,7 +9,7 @@ namespace Altaxo.Serialization.Origin
     public class TestFileDumper
     {
         [Fact]
-        public void DumpTestFiles()
+        public void DumpTestFilesWithOriginOpjuParser()
         {
             var path = AppDomain.CurrentDomain.BaseDirectory;
 
@@ -33,19 +33,17 @@ namespace Altaxo.Serialization.Origin
 
                     using var stream = file.OpenRead();
                     var parser = new OriginOpjuParser(stream);
+                    var dumpPath = Path.Combine(file.DirectoryName, Path.GetFileNameWithoutExtension(file.Name) + ".olddump");
+                    using (var fileWriter = new StreamWriter(dumpPath, false, Encoding.UTF8))
+                    {
+                        foreach (var record in parser.Records)
+                        {
+                            record.Dump(fileWriter);
+                        }
+                    }
 
                     var descriptionPath = Path.Combine(file.DirectoryName, Path.GetFileNameWithoutExtension(file.Name) + ".txt");
-
                     Assert.True(File.Exists(descriptionPath), $"Description file '{descriptionPath}' does not exist.");
-
-                    var dumpPath = Path.Combine(file.DirectoryName, Path.GetFileNameWithoutExtension(file.Name) + ".dump");
-
-                    using var fileWriter = new StreamWriter(dumpPath, false, Encoding.UTF8);
-
-                    foreach (var record in parser.Records)
-                    {
-                        record.Dump(fileWriter);
-                    }
                 }
                 catch (Exception ex)
                 {
@@ -70,7 +68,7 @@ namespace Altaxo.Serialization.Origin
                 path = Directory.GetParent(path)?.FullName;
             }
 
-            path = Path.Combine(path, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations");
+            path = Path.Combine(path, "Serialization", "Origin", "TestFiles", "4.3683");
 
             var dir = new DirectoryInfo(path);
             var files = dir.GetFiles("*.opju", SearchOption.AllDirectories);
@@ -85,18 +83,17 @@ namespace Altaxo.Serialization.Origin
                     using var stream = file.OpenRead();
                     var parser = new OriginOpjuRecordParser();
                     parser.ParseIntoRecords(stream);
-
-                    var descriptionPath = Path.Combine(file.DirectoryName, Path.GetFileNameWithoutExtension(file.Name) + ".txt");
-
-
                     var dumpPath = Path.Combine(file.DirectoryName, Path.GetFileNameWithoutExtension(file.Name) + ".dump");
 
-                    using var fileWriter = new StreamWriter(dumpPath, false, Encoding.UTF8);
-
-                    foreach (var record in parser.Records)
+                    using (var fileWriter = new StreamWriter(dumpPath, false, Encoding.UTF8))
                     {
-                        record.Dump(fileWriter);
+                        foreach (var record in parser.Records)
+                        {
+                            record.Dump(fileWriter);
+                        }
                     }
+
+                    var descriptionPath = Path.Combine(file.DirectoryName, Path.GetFileNameWithoutExtension(file.Name) + ".txt");
                     Assert.True(File.Exists(descriptionPath), $"Description file '{descriptionPath}' does not exist.");
                 }
                 catch (Exception ex)
@@ -107,6 +104,37 @@ namespace Altaxo.Serialization.Origin
             if (failedFiles.Length > 0)
             {
                 throw new Exception($"The following files failed to process:\n{failedFiles}");
+            }
+        }
+
+        [Theory]
+        [InlineData("DateTimeColumns.opju")]
+        public void DumpOneTestFilesWithOriginOpjuRecordParser(string partialName)
+        {
+            var path = AppDomain.CurrentDomain.BaseDirectory;
+
+            // Search each of the parent directories to find the directory containing a csproj file, which is assumed to be the root of the project.
+            while (path != null && !Directory.GetFiles(path, "*.csproj").Any())
+            {
+                path = Directory.GetParent(path)?.FullName;
+            }
+
+            var fileName = Path.Combine(path, "Serialization", "Origin", "TestFiles", "4.3683", partialName);
+
+            var file = new FileInfo(fileName);
+
+
+            var parser = new OriginOpjuRecordParser();
+            var data = File.ReadAllBytes(file.FullName);
+            parser.ParseIntoRecords(data);
+
+            var dumpPath = Path.Combine(file.DirectoryName, Path.GetFileNameWithoutExtension(file.Name) + ".dump");
+
+            using var fileWriter = new StreamWriter(dumpPath, false, Encoding.UTF8);
+
+            foreach (var record in parser.Records)
+            {
+                record.Dump(fileWriter);
             }
         }
     }

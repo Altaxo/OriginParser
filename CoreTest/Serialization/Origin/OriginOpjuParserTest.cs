@@ -24,7 +24,6 @@
 
 using System;
 using System.Buffers.Binary;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -103,108 +102,9 @@ namespace Altaxo.Serialization.Origin.Tests
             return source;
         }
 
-        /// <summary>Checks inferred matrix dimensions against known dimensions in real projects.</summary>
-        /// <param name="fileName">The fixture file name.</param>
-        /// <param name="rows">The expected number of rows per matrix.</param>
-        /// <param name="columns">The expected number of columns per matrix.</param>
-        /// <param name="count">The expected number of matrix candidates.</param>
-        [Theory]
-        [InlineData("Matrix137x179.opju", 179, 137, 1)]
-        [InlineData("Matrix71x29.opju", 29, 71, 1)]
-        [InlineData("OneWorksheetOneMatrix.opju", 5, 3, 1)]
-        [InlineData("Matrix2x3OfDifferentTypes.opju", 3, 2, 9)]
-        public void ReadsMatrixDimensions(string fileName, int rows, int columns, int count)
-        {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", fileName);
-            using var stream = File.OpenRead(path);
-            var dimensions = GetMatrixDimensions(new OriginOpjuParser(stream));
 
-            Assert.Equal(count, dimensions.Length);
-            Assert.All(dimensions, matrix =>
-            {
-                Assert.Equal(rows, matrix.Rows);
-                Assert.Equal(columns, matrix.Columns);
-            });
-        }
 
-        /// <summary>Checks that a nondivisible element count does not produce an inferred row count.</summary>
-        [Fact]
-        public void DoesNotInferRowsFromNonDivisibleElementCount()
-        {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "Matrix137x179.opju");
-            var bytes = File.ReadAllBytes(path);
-            // Alter the dataset element count without changing the sheet column count.
-            bytes[222]++;
-            using var stream = new MemoryStream(bytes);
 
-            var matrix = Assert.Single(GetMatrixDimensions(new OriginOpjuParser(stream)));
-            Assert.Null(matrix.Rows);
-            Assert.Equal(137, matrix.Columns);
-        }
-
-        /// <summary>Checks the header and root bytes of a real project and verifies that the stream remains open.</summary>
-        [Fact]
-        public void ReadsRealProjectHeader()
-        {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "OneWorksheet.opju");
-            using var stream = File.OpenRead(path);
-            var parser = new OriginOpjuParser(stream);
-
-            Assert.Equal("4.3380", parser.FormatVersion);
-            Assert.Equal(188, parser.ObjectCount);
-            Assert.Equal(new byte[] { 0x22, 0x01, 0x6c, 0xc0, 0x11, 0x01, 0x04 }, parser.RootHeader.ToArray());
-            Assert.NotEmpty(parser.Records);
-            Assert.True(stream.CanRead);
-        }
-
-        /// <summary>Checks indexed PNG boundaries and complete, contiguous record coverage in real projects.</summary>
-        /// <param name="fileName">The fixture file name.</param>
-        /// <param name="expectedCount">The expected number of indexed images.</param>
-        [Theory]
-        [InlineData("DateTimeColumns.opju", 1)]
-        [InlineData("Matrix137x179.opju", 1)]
-        [InlineData("Matrix2x3OfDifferentTypes.opju", 9)]
-        [InlineData("Matrix71x29.opju", 1)]
-        [InlineData("OneWorksheet.opju", 1)]
-        [InlineData("OneWorksheetOneMatrix.opju", 2)]
-        [InlineData("OneWorksheetWithTwoSheets.opju", 1)]
-        [InlineData("RepresentationOfNaN.opju", 1)]
-        [InlineData("TwoWorksheets.opju", 2)]
-        [InlineData("WksDifferentColumnTypes.opju", 1)]
-        [InlineData("WksDifferentDiagramAssoc.opju", 4)]
-        [InlineData("WksDifferentNumericColumns.opju", 1)]
-        [InlineData("WksDifferentNumericFormattings.opju", 1)]
-        [InlineData("WksThreeGroups.opju", 4)]
-        public void ReadsIndexedPngRecords(string fileName, int expectedCount)
-        {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", fileName);
-            var bytes = File.ReadAllBytes(path);
-            using var stream = new MemoryStream(bytes);
-            var parser = new OriginOpjuParser(stream);
-            var images = parser.Records.OfType<OriginOpjuParser.PngRecord>().ToArray();
-            Assert.Equal(expectedCount, images.Length);
-
-            // Check each index entry independently; some tables are not ordered by offset.
-            int index = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(61, 4));
-            for (int i = 0; i < expectedCount; ++i)
-            {
-                int offset = (int)BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(index + 16 + 16 * i, 8));
-                int length = (int)BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(index + 24 + 16 * i, 8));
-                var image = Assert.Single(images, record => record.Offset == offset);
-                Assert.Equal(bytes.AsSpan(offset, length).ToArray(), image.Payload.ToArray());
-                Assert.Equal(offset + length, image.NextOffset);
-            }
-
-            // Every body byte must belong to exactly one record, with no TLV inside a PNG.
-            int position = parser.BodyOffset + 7;
-            foreach (var record in parser.Records)
-            {
-                Assert.Equal(position, record.Offset);
-                Assert.True(record.NextOffset > record.Offset);
-                position = record.NextOffset;
-            }
-            Assert.Equal(bytes.Length, position);
-        }
 
 
         /// <summary>Checks that a project without any preview image has neither an image table nor PNG records.</summary>
@@ -296,177 +196,9 @@ namespace Altaxo.Serialization.Origin.Tests
         }
 
 
-        /// <summary>Checks parsed header fields and candidate record bounds against each real project.</summary>
-        /// <param name="fileName">The fixture file name.</param>
-        [Theory]
-        [InlineData("DateTimeColumns.opju")]
-        [InlineData("Matrix137x179.opju")]
-        [InlineData("Matrix2x3OfDifferentTypes.opju")]
-        [InlineData("Matrix71x29.opju")]
-        [InlineData("OneWorksheet.opju")]
-        [InlineData("OneWorksheetOneMatrix.opju")]
-        [InlineData("OneWorksheetWithTwoSheets.opju")]
-        [InlineData("RepresentationOfNaN.opju")]
-        [InlineData("TwoWorksheets.opju")]
-        [InlineData("WksDifferentColumnTypes.opju")]
-        [InlineData("WksDifferentDiagramAssoc.opju")]
-        [InlineData("WksDifferentNumericColumns.opju")]
-        [InlineData("WksDifferentNumericFormattings.opju")]
-        [InlineData("WksThreeGroups.opju")]
-        public void ReadsRealProjectRecords(string fileName)
-        {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", fileName);
-            var bytes = File.ReadAllBytes(path);
-            using var stream = new MemoryStream(bytes);
-            var parser = new OriginOpjuParser(stream);
 
-            Assert.Equal("4.3380", parser.FormatVersion);
-            Assert.Equal(188, parser.ObjectCount);
-            Assert.Equal(17, parser.BodyOffset);
-            Assert.Equal(new byte[] { 0x22, 0x01, 0x6c, 0xc0, 0x11, 0x01, 0x04 }, parser.RootHeader.ToArray());
 
-            Assert.True(parser.Records.Count > 3);
-            var tlv0 = parser.Records[0] as OriginOpjuParser.TLVRecord;
-            var tlv1 = parser.Records[1] as OriginOpjuParser.TLVRecord;
-            var tlv2 = parser.Records[2] as OriginOpjuParser.TLVRecord;
-            Assert.NotNull(tlv0);
-            Assert.NotNull(tlv1);
-            Assert.NotNull(tlv2);
 
-            Assert.Equal(24, tlv0.Offset);
-            Assert.Equal(0x80, tlv0.Tag);
-            Assert.Equal(new byte[] { 0x10 }, tlv0.Payload.ToArray());
-            Assert.Equal(0x80, tlv1.Tag);
-            Assert.Equal(new byte[] { 0x40, 0x80, 0x11, 0x01, 0xe4, 0x04 }, tlv1.Payload.ToArray());
-
-            // Compare candidate payloads with the file and ensure unknown regions remain in bounds.
-            Assert.NotEmpty(parser.Records);
-            foreach (var record in parser.Records.OfType<OriginOpjuParser.TLVRecord>())
-            {
-                Assert.InRange(record.Offset, parser.BodyOffset + 7, bytes.Length - 2);
-                Assert.InRange(record.Tag, (byte)0x80, (byte)0x9f);
-                Assert.Equal(bytes[record.Offset], record.Tag);
-                //Assert.Equal(bytes[record.Offset + 1], record.Payload.Length);
-                Assert.True(record.Offset + 2 + record.Payload.Length <= bytes.Length);
-                Assert.Equal(bytes.AsSpan(record.Offset + 2, record.Payload.Length).ToArray(), record.Payload.ToArray());
-            }
-            foreach (var gap in parser.Records.OfType<OriginOpjuParser.UnknownRegionRecord>())
-            {
-                Assert.InRange(gap.Offset, parser.BodyOffset + 7, bytes.Length - 1);
-                Assert.InRange(gap.Length, 1, bytes.Length - gap.Offset);
-            }
-        }
-
-        /// <summary>Walks a record tree in file order, so that assertions can address nested child records as well.</summary>
-        /// <param name="record">The record to start at.</param>
-        /// <returns>The record and, for a parent record, all of its nested descendants.</returns>
-        private static IEnumerable<OriginOpjuParser.IRecord> Flatten(OriginOpjuParser.IRecord record)
-        {
-            yield return record;
-            if (record is OriginOpjuParser.ParentRecord parent)
-            {
-                foreach (var child in parent.Children)
-                    foreach (var nested in Flatten(child))
-                        yield return nested;
-            }
-        }
-
-        /// <summary>Checks that a matrix book name is recovered as a candidate record.</summary>
-        /// <param name="fileName">The fixture file name.</param>
-        [Theory]
-        [InlineData("Matrix137x179.opju")]
-        [InlineData("Matrix71x29.opju")]
-        [InlineData("OneWorksheetOneMatrix.opju")]
-        public void RecoversMatrixNameCandidateFromRealProject(string fileName)
-        {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", fileName);
-            using var stream = File.OpenRead(path);
-            var parser = new OriginOpjuParser(stream);
-
-            // The name is a child record of the matrix description, so the record tree has to be searched recursively.
-            Assert.Contains(parser.Records.SelectMany(Flatten), record => record is OriginOpjuParser.TLVRecord tlv && tlv.Text == "MBook1");
-        }
-
-        /// <summary>Checks matrix dataset and sheet name candidates in single-matrix projects.</summary>
-        /// <param name="fileName">The fixture file name.</param>
-        [Theory]
-        [InlineData("Matrix137x179.opju")]
-        [InlineData("Matrix71x29.opju")]
-        [InlineData("OneWorksheetOneMatrix.opju")]
-        public void ReadsSingleMatrixAndSheetNameCandidates(string fileName)
-        {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", fileName);
-            using var stream = File.OpenRead(path);
-            var parser = new OriginOpjuParser(stream);
-
-            Assert.Equal("MBook1", Assert.Single(parser.MatrixDatasetCandidates).Text);
-            Assert.Single(parser.SheetNameCandidates, candidate => candidate.Name == "MSheet1");
-        }
-
-        /// <summary>Checks the names of matrices with different data types and their sheet candidates.</summary>
-        [Fact]
-        public void ReadsDifferentTypesMatrixAndSheetNameCandidates()
-        {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "Matrix2x3OfDifferentTypes.opju");
-            using var stream = File.OpenRead(path);
-            var parser = new OriginOpjuParser(stream);
-
-            string[] expectedNames = ["MByte", "MChar", "MComplex", "MDouble", "MLong", "MReal", "MShort", "MULong", "MUShort"];
-            var matrixNames = parser.MatrixDatasetCandidates.Select(candidate => candidate.Text).OrderBy(name => name, StringComparer.Ordinal).ToArray();
-            Assert.Equal(expectedNames, matrixNames);
-            Assert.Equal(9, parser.SheetNameCandidates.Count);
-            Assert.All(parser.SheetNameCandidates, candidate => Assert.Equal("MSheet1", candidate.Name));
-        }
-
-        /// <summary>Checks candidate offsets and observed dimension-related bytes in the 137-by-179 matrix fixture.</summary>
-        [Fact]
-        public void TestMatrix137x179Candidates()
-        {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "Matrix137x179.opju");
-            var bytes = File.ReadAllBytes(path);
-            using var stream = new MemoryStream(bytes);
-            var parser = new OriginOpjuParser(stream);
-
-            var matrix = Assert.Single(parser.MatrixDatasetCandidates, candidate => candidate.Text == "MBook1");
-            Assert.Equal(249, matrix.Offset);
-            Assert.Equal(0x97, matrix.Tag);
-            var sheet = Assert.Single(parser.SheetNameCandidates, candidate => candidate.Name == "MSheet1");
-            Assert.Equal(704, sheet.Offset);
-
-            // Preserve observed element-count, column-count, and numeric field locations for format research.
-            Assert.Equal(new byte[] { 0x83, 0x14, 0xcb, 0x5f }, bytes.AsSpan(224, 4).ToArray());
-            Assert.Equal(137 * 179, BitConverter.ToUInt16(bytes, 226));
-            Assert.Equal(new byte[] { 0x89, 0x01, 0x89 }, bytes.AsSpan(694, 3).ToArray());
-            Assert.Equal(1, BitConverter.ToDouble(bytes, 295));
-            Assert.Equal(10, BitConverter.ToDouble(bytes, 325));
-            Assert.Equal(20, BitConverter.ToDouble(bytes, 348));
-            Assert.Equal(30, BitConverter.ToDouble(bytes, 371));
-        }
-
-        /// <summary>Checks that a worksheet sheet name is not reported as a matrix dataset.</summary>
-        [Fact]
-        public void WorksheetSheetNameIsNotAReportedMatrixDataset()
-        {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "OneWorksheet.opju");
-            using var stream = File.OpenRead(path);
-            var parser = new OriginOpjuParser(stream);
-
-            Assert.Empty(parser.MatrixDatasetCandidates);
-            Assert.Contains(parser.SheetNameCandidates, candidate => candidate.Name == "Sheet1");
-        }
-
-        /// <summary>Checks matrix and worksheet name candidates in a project containing both.</summary>
-        [Fact]
-        public void FindsMatrixAndWorksheetCandidatesInMixedProject()
-        {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "OneWorksheetOneMatrix.opju");
-            using var stream = File.OpenRead(path);
-            var parser = new OriginOpjuParser(stream);
-
-            Assert.Contains(parser.MatrixDatasetCandidates, candidate => candidate.Text == "MBook1");
-            Assert.Contains(parser.SheetNameCandidates, candidate => candidate.Name == "MSheet1");
-            Assert.Contains(parser.SheetNameCandidates, candidate => candidate.Name == "Sheet1");
-        }
 
         /// <summary>Checks that scanning resumes after opaque bytes when four consecutive candidate records follow.</summary>
         [Fact]
@@ -690,8 +422,7 @@ namespace Altaxo.Serialization.Origin.Tests
         [Fact]
         public void CandidateDataCannotCrossIndexedImages()
         {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "OneWorksheet.opju");
-            using var stream = File.OpenRead(path);
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "OneWorksheet.opju"); using var stream = File.OpenRead(path);
             var parser = new OriginOpjuParser(stream);
             int imageIndex = Enumerable.Range(0, parser.Records.Count).First(index => parser.Records[index] is OriginOpjuParser.PngRecord);
             var image = parser.Records[imageIndex];
