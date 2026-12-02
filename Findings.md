@@ -78,7 +78,8 @@ byte of the value type specification:
 
 The one byte form `88 01 XX` carries the same code without the format byte, which then counts as the
 default `00`. Both forms are mapped by the same switch in `ApplyWorksheetColumnDesignations`. The nine
-byte form `88 09 ...` carries binary (`0x0E`) and color (`0x0F`) types.
+byte `88` form includes binary (`0x0E`) and color (`0x0F`) types, plus the observed extended Date and
+TextNumeric descriptors described below; other nine-byte shapes remain unsupported.
 
 > Note: for a populated column the scan accepts a descriptor of one or two bytes whose code is `01`
 > to `05` or `09`. The one byte form is observed there for `01`, `09`, `02`
@@ -133,14 +134,24 @@ default, which `_DDMMYYYY` serializes as the one byte `88 01 03`. Counting the t
 17 with the date code; `02 00` only occurs in the one byte form.
 
 Numeric, TextNumeric, Binary and Color designations use the `8D`, `8F`, `8A` and `8B` descriptors or
-the nine byte `88` form, none of which carries a format byte that identifies a format specification in
-the corpus. For those columns the specification stays unresolved and keeps its default
-`Numeric_Decimal`.
+the `88` form. Numeric columns can also use one- or two-byte `88` payloads whose first byte is a
+numeric format code: `10` (Scientific), `20` (Engineering), `30` (DecimalWithMarks), `40`
+(Scientific) or `50` (UserDefined). The `WksDifferentNumericFormattings` fixture verifies these
+mappings; unrecognized codes still throw.
+
+Two constrained extended descriptors occur in the worksheet designations. The populated TextNumeric
+form is nine bytes, starts `09 00`, and has the observed parameter shape
+`09 00 {03|13} 00 00 {03|0B|14} 00 30 61`; the extended Date form is exactly
+`03 09 03 00 00 1D 00 10 60` and represents Date with specification `0x0309`. These are explicit
+recognized forms, not a general acceptance of arbitrary nine-byte descriptors.
+
+For Numeric, TextNumeric, Binary and Color columns without one of these recognized forms, the
+specification remains unresolved and keeps its default `Numeric_Decimal`.
 
 **Parser:** `ApplyWorksheetColumnDesignations` derives the specification in the same place as the
-value type and assigns it to `AbstractColumn.ValueTypeSpecification`, but only for Text, Time, Date,
-Month and Day, so that an unproven descriptor cannot overwrite it. The `ValueTypeSpecification` enum
-gained the members `0x020B` to `0x0211` observed in the time fixtures.
+value type and assigns every explicitly recognized specification to `AbstractColumn.ValueTypeSpecification`;
+columns with an unresolved specification retain the default. The `ValueTypeSpecification` enum gained
+the members `0x020B` to `0x0211` observed in the time fixtures.
 
 ---
 
@@ -391,7 +402,7 @@ in `89 01 <columns>` followed by `80 01 F7`; a sheet *without* columns merges bo
 single record `8D 01 F7`. Both markers are directly followed by the sheet name block.
 
 **Shape of the name block:** `C0 FF` plus an `8E` record plus a record holding the name, closed by
-`0A 00 10 01`. Two framings occur (of 227 raw marker sites in the corpus, 225 use the usual framing,
+`0A 00 10 01` for worksheet sheets. Two framings occur (of 227 raw marker sites in the corpus, 225 use the usual framing,
 one uses the short framing, and one is a coincidental byte sequence inside a graph window):
 
 ```
@@ -400,12 +411,25 @@ short:  C0 FF 8E 02 FF 01          A6 <len> <name> 0A 00 10 01  (Quark in
                                                        OneEmptyWorksheet_OneMatrixOneWorksheet.opju)
 ```
 
-**Parser:** `TryReadWorksheetSheetName` accepts both sheet markers and parses the framing instead of
-matching nine fixed bytes: the `8E` record length selects the tag byte of the name record, and the
-name record tag may be `0xA4` or `0xA6`. `AddWindowOnlyBooks` creates a book for a window only when
-the window area holds a complete, numbered sequence of such sheet names whose column count is zero,
-which is the only way a column-less worksheet becomes visible at all: books are otherwise derived
-from the dataset names (`Book1_A`) of their columns.
+Matrix sheet name records use the same `A6 <length> <name>` record, but close with `0A 00` and are
+followed immediately by matrix metadata (for example `40 01 0B "SYSTEM"`). The shorter trailer is observed in
+`Matrix137x179.opju`, `Matrix71x29.opju` and `Matrix2x3OfDifferentTypes.opju`.
+
+The sheet description carries its column count in the `89 01 <count>` record; the matrix dataset's item count divided
+by that column count gives the row count. For `Matrix137x179.opju`, the count is 137 and the dataset has 24,523 items,
+so the sheet has 179 rows; in this fixture the decoded values are already in row-major order.
+
+Matrix coordinates are stored in the remaining matrix-window area as named properties: `91 02 X1`, `91 02 X2`,
+`91 02 Y1` and `91 02 Y2`, each followed by `A6 01 28 94 01 FF 92 00 80` and a length-prefixed value. For example,
+`X1=13` is encoded as `80 04 02 31 33 8F`, where `02` is the text length and `31 33` is ASCII `13`. The neighboring
+`Matrix71x29.opju` fixture also uses compact encodings for repeated nines: `C0 39 8E` represents `999` and
+`C1 39 8D` represents `9999`.
+
+**Parser:** `ReadSheetDescription` selects the two-byte matrix trailer only for matrix windows, while worksheet sheet
+records retain `0A 00 10 01`. It collects the declared matrix column count; `ApplyMatrixSheetName` uses the matching
+dataset item count to set row count and copies its row-major values. `ApplyMatrixCoordinates` reads the four named
+coordinate properties only within the matrix window's bounded area and leaves defaults unchanged when a property is
+absent. Worksheet books continue to be derived from dataset names (`Book1_A`) of their columns.
 
 ---
 
@@ -794,9 +818,14 @@ they disagree an `InvalidDataException` is thrown. When the envelope states no l
 items is not self-terminating - TextNumeric, complex numbers, or a descriptor that could not be read - a
 `NotSupportedException` is thrown instead of guessing the end.
 
-**Not known yet:** whether the repeated value of an integer run is a plain or a zigzag encoded variable length
-integer (only non-negative values and the missing value occur), and why the empty complex block of 30 rows,
-`05 1E 3C 65 64`, holds the two bytes `65 64` behind its run control value.
+**Complex values:** the `NumericComplexContent` systematic variations show that the same block holds both components,
+not separate blocks. A blank run uses `65 64` after its row control; for example, the empty 39-row column is
+`05 27 4E 65 64`. A repeated nonblank run stores two compact doubles, real then imaginary: `0C 23 F8 86 40
+23 38 8F 40` represents six copies of `(735, 999)`. A literal run starts with `0C` and compresses twice the row
+count in one double prediction stream, alternating real and imaginary values. The sparse, varying and repeated fixtures
+and the existing complex worksheet and matrix datasets confirm these interpretations. Blank components are represented
+as NaN, and the original framed bytes remain available. Complex blocks still rely on the envelope for framing; the
+complex decoder checks that the runs consume the complete frame.
 
 ---
 
@@ -865,20 +894,31 @@ of equal values and for every value of a run of different values:
 
 **Example:** `Matrix2x3OfDifferentTypes.opju` has one column of every numeric type, all with six rows and the run
 control value `0B`, which announces six different values. The values of the Int16 column are the twelve bytes
-`0B 00 0C 00 15 00 16 00 1F 00 20 00`, those of the SByte column the six bytes `0B 0C 15 16 1F 20`, and those of the
-Int32 column the six variable length integers `16 18 2A 2C 3E 40` (22, 24, 42, 44, 62, 64). The blocks of the UInt16
-and UInt32 columns are shaped the same way.
+`0B 00 0C 00 15 00 16 00 1F 00 20 00`, and those of the SByte column are the six bytes `0B 0C 15 16 1F 20`. The
+Int32 column stores the varints `16 18 2A 2C 3E 40`; zigzag decoding yields `11, 12, 21, 22, 31, 32`. UInt32 uses
+ordinary unsigned varints.
 
-**Missing values** are stored as all bits set, which is also what shows that the encoding of width 4 is a variable
-length integer and not four raw bytes: in `WksDifferentNumericColumns.opju` the UInt16 column stores the missing
-value as the two bytes `FF FF` - a variable length integer would need three bytes at that place - while the UInt32
-column stores it as the five bytes `FF FF FF FF 0F`.
+**Signedness and empty cells:** `WksDifferentNumericColumns.opju` confirms that `FF FF` is the valid Int16 value `-1`
+and the valid UInt16 value `65535`; it also stores signed Int32 `-1` as zigzag varint `01`, and UInt32 maximum as
+`FF FF FF FF 0F`. These all-ones values must not be converted to NaN. In `RepresentationOfNaN.opju`, empty cells in
+the integer columns are encoded as zero, while the double column's blank is NaN. The fixtures therefore support zero for
+those integer blanks, not an all-ones missing-value convention. The six `NumericByteContent`, `NumericSByteContent`,
+`NumericUInt16Content`, `NumericInt16Content`, `NumericUInt32Content`, and `NumericInt32Content` systematic variations
+also show zero padding after the populated extent. In their dataset headers the one-byte `84` candidate equals the last
+populated row index plus one; it is absent for the empty column. Leading zeros are numeric, and zeros after this marker
+are empty padding. The evidence does not establish larger marker encodings or the meaning of absent markers in all layouts.
+The marker interpretation is applied to worksheet datasets only; matrix datasets are not covered by these variations.
+
+The `NumericInt32Content` fixture `OneBookOneSheetOneColumn_5RowsAt14.opju` disagrees with its description: rows 16 to 18
+are all encoded as the zigzag varint `FF FF FF FF 0F`, which decodes to -2147483648, rather than three distinct values.
 
 **Verification:** every one of the 28 integer blocks walks to exactly the byte where the fixed region behind its
 block begins, and the 509 blocks that do state a byte count agree with their envelope.
 
-**Parser:** `WalkValueBlockItems` reads the values of an integer run according to the element width of the dataset
-descriptor; an element width other than `1`, `2` or `4` throws an `InvalidDataException`.
+**Parser:** `WalkValueBlockItems` frames integer runs by the element width. `DecodeIntegerItems` reads 8-bit values as
+raw bytes, 16-bit values as little-endian signed or unsigned integers, and 32-bit values as unsigned varints or signed
+zigzag varints. It preserves all-ones values and converts zero padding after the known populated extent to NaN, rejecting
+nonzero padding; an element width other than `1`, `2` or `4` throws an `InvalidDataException`.
 
 ---
 
@@ -960,10 +1000,12 @@ printable ASCII in every description.
 
 **The child run:** the descriptions hold 6, 7, 8 or 9 child records (8 in 223 of them). Their run ends at the first
 byte that cannot start a plain record which still fits into the description: in 225 descriptions that byte is not a
-record tag at all, and in `OneWorksheetWithTwoSheets.opju` it is the tag `0x86` whose length byte `0xC0` is far above
-`MaxTLVLength`. The trailing block is 23..52 bytes long (25 bytes in 218 descriptions) and always closes with the
-record `<0x8B|0x9B> 04 FF 7F 00 00`, i.e. with the six closing bytes already described in the section about the long
-name of a window.
+record tag at all, and in `OneWorksheetWithTwoSheets.opju` it is the tag `0x86` whose length byte `0xC0` would extend
+past the description boundary. That final remainder is retained as an `UnknownRegionRecord`, not treated as a valid
+child. Child records with a proven parent boundary may use the full byte-sized length; a child that exceeds that
+boundary still throws except for this window-description remainder. The trailing block is 23..52 bytes long (25 bytes
+in 218 descriptions) and always closes with the record `<0x8B|0x9B> 04 FF 7F 00 00`, i.e. with the six closing bytes
+already described in the section about the long name of a window.
 
 **Every window is closed by its preview image:** no byte in front of a description announces the next one - neither the
 description nor any record behind it holds an offset or a length that points further - so the image table is the only
@@ -1239,23 +1281,30 @@ BF BF BF BF BF BF           closes the metadata of the designation
 <long name field>           the field whose tag byte the byte count left out
 ```
 
-The ordinal `<o>` counts the worksheet columns of the file as a whole, not the columns of the sheet, and the flag `<f>`
-is one of `09`, `0B`, `89` or `8B`. Of the 695 designations of the 247 projects of the corpus, 514 carry the seven byte
-header and 181 the eight byte one, and all 695 are closed by the six `BF` bytes. The bytes behind those six `BF` bytes
-up to the long name field are not records and are skipped.
+The ordinal `<o>` counts the worksheet columns of the file as a whole, not the columns of the sheet, and observed
+flags `<f>` are `03`, `09`, `0B`, `89` and `8B`; the flag is retained without inferring additional semantics. Of the 695
+designations of the 247 projects of the corpus, 514 carry the seven byte header and 181 the eight byte one, and all 695
+are closed by the six `BF` bytes. The bytes behind those six `BF` bytes up to the long name field are not records and
+are skipped.
 
 **The long name field** begins at the tag byte the byte count left out. Behind the tag comes the byte count of a metadata
 block - `00` for the default formats, in which case the record `84 01 08` stands directly in front of the tag - then a
 single `0A`, the byte count of the text block, the byte count of the text itself, the text with its terminating zero
 byte and the closing sequence `0A 00`. The text holds the long name, the unit and the comment of the column, separated by
 a carriage return and a line feed. A text block length of `00` means that the column carries none of the three texts.
+One additional empty-field shape is `A2 00 00 00`; the parser accepts it only with the verified zero bytes following
+the zero metadata length.
+
+In the date-column comments of `DateTimeColumns.opju` and `WksDifferentColumnTypes.opju`, the text block contains the
+three-byte sequence `C1 59 07` where the displayed comment has `YYYY`. The inner text length ends immediately before this
+token, while the outer length still frames the complete text and its NUL terminator.
 
 **Parser:** `ReadColumnDesignations` locates the page section trailer, verifies the thirteen zero bytes and the `0A`, and
 reads exactly the announced number of designations. `ReadColumnDesignation` rejects a designation that does not start
-with `80`, that has a byte count below 9, that holds neither header form, that has a flag other than the four above, or
-whose child records reach behind the content. `ReadColumnLongName` rejects a field whose metadata block is not closed by
-`0A`, whose text length is inconsistent with the length of the text block, or that is not closed by a zero byte and
-`0A 00`.
+with `80`, that has a byte count below 9, that holds neither header form, that has a flag other than the five above, or
+whose child records reach behind the content. `ReadColumnLongName` uses the outer length to bound the complete field,
+accepts the observed `C1 59 07` date-format token in addition to ordinary length-matched text, and rejects other
+inconsistent lengths or fields not closed by a zero byte and `0A 00`.
 
 ---
 
@@ -1291,7 +1340,8 @@ name record is `81 02 03 41` and `81 01 42`, i.e. a row count record and a name 
 **Parser:** `ReadColumnDesignation` reads a leading `81` child as the row count when its payload is one to four bytes
 long, and requires the name record at the next position. It throws an `InvalidDataException` if the record at that
 position holds none of the five tags or a payload length other than 1 or 2, or if the last payload byte is not a
-printable character. The rule holds for all 695 designations of the corpus without a single exception.
+printable character. `ApplyColumnDesignations` uses a positive row count for the column's `EndRow`. The rule holds for all
+695 designations of the corpus without a single exception.
 
 ---
 

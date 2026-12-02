@@ -1,0 +1,14 @@
+Content of the Origin file
+
+The content consist of one Worksheet 'Book1' named 'Ößberg', which is located in the folder 'Meßfolder'. Inside of 'Book1' is a sheet 'Äalesund'.
+The sheet contains one column named 'A', with 39 rows, ValueType: numeric, DeserializedDataType: SByte, column width: 6.7, plotkind: 'X'.
+
+The column contains the following values:
+
+- a value of 41 at rows 0..5
+
+
+Changes with respect to the reference file OneBookOneSheetOneColumn.opju:
+- added the values see above
+
+
