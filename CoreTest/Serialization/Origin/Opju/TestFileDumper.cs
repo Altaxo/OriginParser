@@ -45,7 +45,7 @@ namespace Altaxo.Serialization.Origin.Opju
         path = Directory.GetParent(path)?.FullName;
       }
 
-      path = Path.Combine(path, "Serialization", "Origin", "TestFiles", "4.3683");
+      path = Path.Combine(path, "Serialization", "Origin", "TestFiles");
 
       var dir = new DirectoryInfo(path);
       var files = dir.GetFiles("*.opju", SearchOption.AllDirectories);
