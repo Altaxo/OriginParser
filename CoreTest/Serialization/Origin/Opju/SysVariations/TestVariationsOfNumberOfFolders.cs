@@ -28,33 +28,35 @@ using Xunit;
 
 namespace Altaxo.Serialization.Origin.Opju.SysVariations
 {
-    public class TestVariationsOfNumberOfFolders
+  /// <summary>Tests parsing of project folder paths from OPJU fixtures.</summary>
+  public class TestVariationsOfNumberOfFolders
+  {
+    /// <summary>Checks the ordered folder paths decoded from each fixture.</summary>
+    [Theory]
+    [InlineData("NoFolder.opju", new string[] { })]
+    [InlineData("OneFolder.opju", new string[] { "Überlingen" })]
+    [InlineData("TwoFolders.opju", new string[] { "München", "Überlingen" })]
+    [InlineData("TwoFoldersOneSubfolder.opju", new string[] { "München", "München\\Äsund", "Überlingen" })]
+    [InlineData("TwoFoldersTwoSubfoldersOneSubfolder.opju", new string[] { "München", "München\\Äsund", "München\\Äsund\\Öhren", "Überlingen", "Überlingen\\Ößburg" })]
+    public void ExpectNumberOfFolders(string shortFileName, string[] expectedFolderNames)
     {
-        [Theory]
-        [InlineData("NoFolder.opju", new string[] { })]
-        [InlineData("OneFolder.opju", new string[] { "Überlingen" })]
-        [InlineData("TwoFolders.opju", new string[] { "München", "Überlingen" })]
-        [InlineData("TwoFoldersOneSubfolder.opju", new string[] { "München", "München\\Äsund", "Überlingen" })]
-        [InlineData("TwoFoldersTwoSubfoldersOneSubfolder.opju", new string[] { "München", "München\\Äsund", "München\\Äsund\\Öhren", "Überlingen", "Überlingen\\Ößburg" })]
-        public void ExpectNumberOfFolders(string shortFileName, string[] expectedFolderNames)
-        {
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfFolders", shortFileName);
-            using var stream = File.OpenRead(path);
-            var parser = new OriginOpjuParser(stream);
-            Assert.Equal("4.3683", parser.FormatVersion);
+      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfFolders", shortFileName);
+      using var stream = File.OpenRead(path);
+      var parser = new OriginOpjuParser(stream);
+      Assert.Equal("4.3683", parser.FormatVersion);
 
-            Assert.Empty(parser.Books);
-            Assert.Empty(parser.Matrices);
-            Assert.Empty(parser.Graphs);
-            Assert.Empty(parser.Notes);
+      Assert.Empty(parser.Books);
+      Assert.Empty(parser.Matrices);
+      Assert.Empty(parser.Graphs);
+      Assert.Empty(parser.Notes);
 
-            Assert.Equal(expectedFolderNames.Length, parser.Folders.Count);
+      Assert.Equal(expectedFolderNames.Length, parser.Folders.Count);
 
-            for (int i = 0; i < expectedFolderNames.Length; i++)
-            {
-                Assert.True(parser.Folders.Contains(expectedFolderNames[i]), $"Folder '{expectedFolderNames[i]}' not found.");
-            }
+      for (int i = 0; i < expectedFolderNames.Length; i++)
+      {
+        Assert.True(parser.Folders.Contains(expectedFolderNames[i]), $"Folder '{expectedFolderNames[i]}' not found.");
+      }
 
-        }
     }
+  }
 }

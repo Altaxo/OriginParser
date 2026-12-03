@@ -8,89 +8,47 @@ recognizes them.
 
 ## Worksheet dataset descriptor (dataset header)
 
-**Where:** immediately after the record that carries the dataset (column) name, and immediately
-before the 24 byte envelope record `9B 18` / `9D 18` that introduces the value block.
+**Where:** in the child records of a dataset parent, directly after the dataset-name record and
+before the value-block envelope. The parent also carries the element-width record and, depending on
+its width encoding, an optional name marker.
 
-**Shape:** the descriptor is a `TLV` record whose payload is either two or four bytes:
+**Shape:** the dataset descriptor has a two- or four-byte payload. Its first byte is `0xC8`,
+`0xCA` or `0xE8`; its second byte identifies the dataset kind: `0x10` for a worksheet column and
+`0x50` or `0x51` for a matrix dataset. The descriptor's TLV tag does not determine that role; the
+parser uses its position after the dataset name and validates the payload shape and kind.
 
-```
-8F 04 C8 10 03 03      9B 18 18 00 00 00 00 00 00 00 44 00 ...
-^  ^  --  --  --  --   ^
-|  |   |   |   |  +-- kind/flags of the value block (03 or 04)
-|  |   |   |   +----- always 0x03 / 0x04
-|  |   |   +--------- always 0x10 (high byte of the second 16 bit value)
-|  |   +------------ 0xC8 / 0xCA / 0xE8 (low byte of the first 16 bit value)
-|  +---------------- payload length 2 or 4
-+------------------- tag: see below
-```
+The dataset-name record is UTF-8. A worksheet name has the form `book_column` or
+`book_column@sheet` (for example `Book1_A@2`); a matrix dataset name identifies the matrix. The
+preceding element-width record is tag `0x85`, but is recognized by its payload shape because that
+tag also occurs for unrelated values.
 
-**Important:** the tag names a *value class*, not a field role (see the exbound/opj spec, §2.5:
-"A tag names a value's type/width class, not its field role"). Roles are positional. The tag used
-for the descriptor therefore varies — `0x87`, `0x8d`, `0x8e`, `0x8f`, `0x90` and `0x93` were seen,
-sometimes with different tags for different columns of one and the same workbook. Time columns use
-`87 04 E8 10 03 04`, date columns use `93 04 E8 10 03 04`.
-
-Corpus statistics (all `.opju` under `CoreTest/Serialization/Origin/TestFiles`, recursive):
-309 envelope sites, every one of them preceded by a four byte descriptor. Two byte forms in use:
-`8F 02 CA 10` (162), `8D 02 C8 10` (14), `8F 02 C8 10` (13), `8F 02 E8 10` (7), `90 02 E8 10` (4),
-`8D 02 CA 10` (3).
-
-**Parser:** `IsWorksheetDatasetDescriptor(TLVRecord)` recognizes the four byte form by its *shape*
-(payload length 4, `payload[1] == 0x10`, `payload[3] in {0x03, 0x04}`, `payload[0] in
-{0xC8, 0xCA, 0xE8}`) for the tags that were not accepted before, and keeps the tag restricted
-rules for the previously known forms. `FindWorksheetDatasetCandidates` and
-`HasWorksheetDatasetHeader` both call this helper.
-
-> Note: changes to descriptor recognition must stay **purely additive**. Replacing the rules with a
-> single tag-agnostic shape rule made 203 two byte records with tags `0x8d`/`0x8e`/`0x8f`/`0x90`
-> drop out, which silently removed the sheet name and all column metadata of the text content tests.
+**Parser and tests:** `ReadDatasetDescription` validates the width, optional marker, name and
+descriptor in that order. `ParseDataSetToDOM` and the dataset-section tests verify the resulting
+worksheet/matrix ownership, including sheet suffixes and rejection of unknown dataset kinds; see
+"The dataset description tells a worksheet column from a matrix sheet" for the complete observed
+record layout.
 
 ---
 
 ## Column value type in the worksheet column designation region
 
-**Where:** the designation region is separate from the dataset header. A column designation starts
-with a header block of 10 or 13 bytes and is followed by the name record and a descriptor record.
+Column designations are read from the worksheet window area, after the sheet description and page
+section. Their framing and headers are described in "The designations of the columns of a sheet
+follow the page section of that sheet"; they are independent of the dataset parent that stores the
+column values.
 
-Two header layouts occur:
+The descriptor record determines the displayed value type and, where recognized, its format. A
+one- or two-byte `0x88` payload carries a type code (`1` Text, `2` Time, `3` Date, `4` Month,
+`5` Day, `9` TextNumeric) and optionally its format byte. Nine-byte `0x88` descriptors are accepted
+only for the recognized extended TextNumeric, Date, Binary and Color forms. Other descriptor shapes
+are rejected. Numeric designations can also carry a recognized numeric format code in a one- or
+two-byte `0x88` payload.
 
-```
-empty column:      80 2D 07 10 01 00 00 01 00 | 88 01 41 | 88 02 02 0A | 82 02 01 60 | 8F 01 60 | 8D 01 B1 | BF BF BF BF BF BF
-populated column:  ... 0A 80 2F 01 10 80 03 01 00 09 | 81 01 01 | 83 01 41 | 88 02 02 0A | 82 02 01 60 | 8F 01 20 | 8D 01 B1 | BF x6
-				   \-------- 13 byte header --------/   row marker  name      descriptor
-```
-
-* If the name record has tag `0x88` (length 1) the header is the 10 byte *long* form.
-* If the name record has tag `0x82` or `0x83` (populated column) the header is the 13 byte *short*
-  form, introduced by a `81 01 <row>` marker record directly in front of the name record.
-
-**Descriptor `88 02 XX YY`:** the first byte is the value type code, the second byte is the format
-byte of the value type specification:
-
-| code | value type |
-| ---- | ---------- |
-| 1 | Text |
-| 2 | Time |
-| 3 | Date |
-| 4 | Month |
-| 5 | Day |
-| 9 | TextNumeric |
-
-The one byte form `88 01 XX` carries the same code without the format byte, which then counts as the
-default `00`. Both forms are mapped by the same switch in `ApplyWorksheetColumnDesignations`. The nine
-byte `88` form includes binary (`0x0E`) and color (`0x0F`) types, plus the observed extended Date and
-TextNumeric descriptors described below; other nine-byte shapes remain unsupported.
-
-> Note: for a populated column the scan accepts a descriptor of one or two bytes whose code is `01`
-> to `05` or `09`. The one byte form is observed there for `01`, `09`, `02`
-> (`ValueTypeSpecificationForTime\OneBookOneSheetOneTimeColumn_HH_MM`) and `03`
-> (`ValueTypeSpecificationForDate\OneBookOneSheetOneDateColumn_DDMMYYYY`); for `04` and `05` it is only
-> observed for empty columns, so accepting it there is inferred from the other codes.
-
-> Note: `ApplyWorksheetColumnDesignations` bails out (`return`) unless the number of accepted
-> candidates equals the number of datasets and each candidate has the expected ordinal and name. A
-> single rejected candidate therefore removes name, long name, unit, comment, width **and** value
-> type of *all* columns.
+**Parser and tests:** `ReadColumnDesignation` finds the descriptor among the designation's child
+records, then `ReadColumnValueType` maps its type and format. The parser reads exactly the column
+count announced by the sheet, and applies the metadata to the matching book columns; an invalid
+designation fails parsing rather than silently dropping metadata. The format-specific fixtures and
+tests are described below.
 
 ---
 
@@ -133,25 +91,27 @@ default, which `_DDMMYYYY` serializes as the one byte `88 01 03`. Counting the t
 `.dump` files under `CoreTest/Serialization/Origin/TestFiles` gives 40 sites, 23 with the time code and
 17 with the date code; `02 00` only occurs in the one byte form.
 
-Numeric, TextNumeric, Binary and Color designations use the `8D`, `8F`, `8A` and `8B` descriptors or
-the `88` form. Numeric columns can also use one- or two-byte `88` payloads whose first byte is a
+The designation tags `8D`, `8F`, `8A` and `8B` are currently treated as Numeric without a format
+specification. Numeric columns can also use one- or two-byte `88` payloads whose first byte is a
 numeric format code: `10` (Scientific), `20` (Engineering), `30` (DecimalWithMarks), `40`
-(Scientific) or `50` (UserDefined). The `WksDifferentNumericFormattings` fixture verifies these
+(Scientific) or `50` (UserDefined). A nine-byte `88` descriptor with type code `0E` or `0F` is
+recognized as Binary or Color. The `WksDifferentNumericFormattings` fixture verifies the numeric
 mappings; unrecognized codes still throw.
 
-Two constrained extended descriptors occur in the worksheet designations. The populated TextNumeric
-form is nine bytes, starts `09 00`, and has the observed parameter shape
-`09 00 {03|13} 00 00 {03|0B|14} 00 30 61`; the extended Date form is exactly
-`03 09 03 00 00 1D 00 10 60` and represents Date with specification `0x0309`. These are explicit
-recognized forms, not a general acceptance of arbitrary nine-byte descriptors.
+Two constrained extended descriptors occur in worksheet designations. The populated TextNumeric
+form is nine bytes and has the observed parameter shape
+`09 00 {03|13} 00 00 {03|0B|14} 00 30 61`. The extended Date form starts `03 09`, has the observed
+parameter shape `03 09 {03|13} 00 00 1D 00 10 60`, and represents Date with specification `0x0309`.
+These are explicitly recognized shapes, not a general acceptance of arbitrary nine-byte descriptors.
 
 For Numeric, TextNumeric, Binary and Color columns without one of these recognized forms, the
 specification remains unresolved and keeps its default `Numeric_Decimal`.
 
-**Parser:** `ApplyWorksheetColumnDesignations` derives the specification in the same place as the
-value type and assigns every explicitly recognized specification to `AbstractColumn.ValueTypeSpecification`;
-columns with an unresolved specification retain the default. The `ValueTypeSpecification` enum gained
-the members `0x020B` to `0x0211` observed in the time fixtures.
+**Parser and tests:** `ReadColumnValueType` derives the type and optional specification from the
+designation descriptor. `ApplyColumnDesignations` assigns the specification only when the parser
+recognized it; unresolved numeric formats therefore retain the column model's default. The time
+specification values `0x020B` through `0x0211` are represented in `ValueTypeSpecification` and are
+covered by the systematic time-format fixtures.
 
 ---
 
@@ -180,33 +140,23 @@ The user defined format string therefore lives in this metadata block and not in
 descriptor, which only carries `02 11`. The framing of the sub records inside the block is not decoded
 yet, so the parser recovers the long name, unit and comment but not the format string.
 
-**Parser:** `ApplyWorksheetColumnLongnames` determines the prefix length while scanning for the tag
-byte and passes it to `TryReadWorksheetColumnLongname`, which reads the text behind the block. As
-before, the field is applied only when one well formed field was recovered per dataset.
+**Parser:** `ReadColumnLongName` reads this field immediately after the designation content. It
+uses the metadata length to locate the text and its terminators, decodes the long name, unit and
+comment, and leaves the metadata block itself uninterpreted. The `Custom1` time-format text remains
+unexposed by the current column model.
 
 ---
 
-## Column width: short layout format code `0x20`
+## Column width
 
-**Where:** after the designation records. Display widths are stored little-endian in tenths of a
-column unit in a `0x8d` record. Three layouts occur:
+The display width is stored in a `0x8D` record inside the column designation, immediately before
+the six `0xBF` bytes that close its metadata. Its one- or two-byte payload is a little-endian
+integer in tenths of a column unit. The nearby formatting records are separate metadata and do not
+change this width encoding.
 
-1. **short:** `8F 01 <fmt>` + `8D 01|02 <width>` + six `BF` filler bytes
-2. **standard:** `89 01 01` + `82 xx` + `8D 01|02 <width>`
-3. **combined:** seen in empty numeric columns, where the scanner merges the count with the
-   preceding descriptor (see the `combinedLayout` condition).
-
-The format byte of the short layout is `0x60` in most workbooks but `0x20` in others (corpus:
-`8F 01 20 8D 1` at 99 sites, `8F 01 60 8D 1` at 26 sites). Some workbooks contain *both* patterns,
-where the `0x20` occurrences belong to the long/standard layout instead — accepting `0x20`
-unconditionally double-counts those columns, `widths.Count != columns.Count` and no width is applied
-at all.
-
-**Parser:** `ApplyWorksheetColumnWidths` collects two lists in one pass — a strict list (`0x60`
-only, exactly the previous behaviour, consuming the record pair) and a relaxed list that additionally
-accepts `0x20` without consuming the pair. The strict list is used when its length matches the
-number of columns, otherwise the relaxed list is used if it matches; if neither matches, no widths
-are applied.
+**Parser and tests:** `ReadColumnDesignation` recognizes the terminal `0x8D` record, reads its
+payload as the width, and stores the value as `Widthx10`; the column model exposes the scaled
+width. Column-width systematic fixtures and the mixed-layout regression test cover these forms.
 
 ---
 
@@ -218,8 +168,9 @@ value at payload offset 8; the block itself starts with `0A 05`, followed by a v
 varint run control.
 
 The run control encodes the number of values (`control / 2` for an even control,
-`control / 2 + 1` for an odd one). An odd control introduces a delta (FCM) run marked by `0x0C`,
-decoded by `TryDecodeDoubleRows`. `0x65` as a run control means "the rest is empty / NaN".
+`control / 2 + 1` for an odd one). An odd control introduces a literal run, which for doubles is
+encoded with the `0x0C` predictor marker and decoded by `DecodeDoubleItems`. A `0x65` marker within
+a repeated-double run denotes an empty value.
 
 Displayed time format `HH:MM:SS.mmm` is *not* limited to one day: `99:00:00.123` is 99 hours, i.e.
 `(99 * 3600 + 0.123) / 86400 = 4.125001423611111` as a day fraction. `23:59:59.999` is
@@ -247,11 +198,10 @@ the documented calendar dates rather than copying rounded decimal day counts.
 
 ## Parent records (unnamed records that contain child records)
 
-**Where:** one in front of every worksheet dataset and one in front of every column format description.
-In `SysVariations/ColumnComment/OneBookOneSheetFiveColumns_A_B_C_D_E.opju` the description of the first
-column dataset starts at `0xE5` with `80 33`, i.e. tag `0x80` and length byte `0x33` (51), and the five
-column descriptions of that file start at `0xE5`, `0x15A`, `0x1DB`, `0x24F` and `0x2D1`; the five column
-format descriptions start at `0xAAC`, `0xB0E`, `0xB6D`, `0xBCE` and `0xC31`.
+**Where:** dataset descriptions, sheet descriptions and window descriptions contain child records.
+A dataset parent stands immediately before its value-block envelope; a sheet description stands
+inside the bounded area of a worksheet or matrix window. For example, the dataset parent at `0xE5`
+in `SysVariations/ColumnComment/OneBookOneSheetFiveColumns_A_B_C_D_E.opju` begins with `80 33`.
 
 **Shape:** `<tag> <length> <sub-header> <child records>`. The first byte of the content is the byte count of
 the sub-header, so `03 00 00 01` is the three byte sub-header `00 00 01`, `01 10` is the one byte sub-header
@@ -274,47 +224,14 @@ doubles of a column description, are kept as gaps.
 value block envelope `9B 18`. The named form, the window description, is the exception: its length byte
 counts its content exactly, so `80 77` at `0x362` ends at `0x3DB`.
 
-**Decisive evidence:** a byte pair in the `0x80`..`0x9F` range with a plausible length is only a candidate,
-so the child run decides. A record is accepted as a parent when the run closes the content exactly: the first
-child starts immediately behind the sub-header, every child stays inside the content, and the last child ends
-exactly at the content end. A candidate whose content would end in the middle of a byte run is rejected and
-stays an unknown region.
+The parent payload begins after its encoded length and remains bounded by the declared size. Its
+children are parsed within that boundary. Where a child run does not consume the whole payload, the
+remaining bytes are retained as an unknown region when the caller permits an opaque tail.
 
-**Corpus:** the rule holds for every file of the fixture corpus. The parser recognizes 1404 parent records in
-the 212 fixture files, all of them with tag `0x80`, every one closed by a child record, and the record list of
-every file stays an exact partition of the body. The counts behave as expected: a file of the `NumberOfColumns`
-folder with *n* columns holds *2n + 2* parents, i.e. two parents per column, and the file above holds twelve of
-them for its five columns. Two of those twelve, at `0x58C` and `0x974`, were not listed in the hand written
-notes but fit the same framing; their sub-headers start with `0A 00 00 23 …` and `03 00 00 06` instead of the
-`03 00 00 01` of a dataset description or the `01 10` of a format description. Graph object descriptions use the sub-header `01 11`, e.g. the twelve
-records from `0xA56` of `SysVariations/NumberOfWindows/OneGraph.opju`; before parent records were recognized
-those were read as a single plain `TLV` record whose payload held the whole graph object. A few
-parent-shaped candidates are still rejected because their content does not close with a child record, e.g.
-`80 2C 03 00 00 23 …` at `0x87D` and `80 39 0A 00 00 23 …` at `0x8D4` of
-`SysVariations/ColumnWidth/OneBookOneSheetTwoColumns.opju`; their content is not yet understood.
-
-**Length limit:** no parent of the corpus declares more than `0x7F` bytes, and the two candidates that do are
-false positives. The record `81 80 01 30 …` at `0x7CB` of `SysVariations/NumberOfWindows/OneGraph.opju` carries
-a tag that no parent carries anywhere else, and the long child record that keeps its child run together starts
-inside float data: the bytes `00 00 80 3F`, the float 1.0, read as the record `80 3F` with 63 payload bytes.
-That is why `MaxParentLength` stays at `0x7F`.
-
-**Parser:** `TryReadParentRecord` accepts a tag `0x80`..`0x9F` with a length of `4`..`0x7F` whose payload is
-`<sub-header length> <sub-header>` followed by a child run that closes the content. The named form is left to
-`TryReadWindowRecord` (see the next section), because a window description counts its content exactly.
-`ScanRecordStream` tries the parent rule *before* the plain candidate rule, and the start of a parent is also
-a resynchronization point for gap loops, so a parent is never swallowed by a plain record that merely starts
-inside its content. `ParentRecord` derives from `TLVRecord`: its payload is the whole content, i.e. the
-sub-header followed by the bytes of the child records, and its `NextOffset` is `ContentEnd` rather than the end
-of a plain record with the same length byte. The children are held by the parent in `Children` and are *not*
-entries of the top level `Records` list, which therefore stays an exact partition of the body.
-
-**Two views:** the interpretation passes locate a dataset by walking the records that follow one another, so
-they need the children in byte order at the place of their parent. `FlattenRecords` derives that linear view
-from the record tree: a parent contributes a `ParentHeaderRecord` — the tag, the length byte and the sub-header,
-ending where the first child begins — followed by its children. The header is deliberately not a `TLVRecord`, so
-a pass cannot mistake it for an ordinary value, and `TryCopyRecordBytes` re-adds its tag, length byte and
-sub-header bytes from it. The flat view is derived and is never used to decide a boundary.
+**Parser and tests:** `ReadParentTLVRecord` and `ParentRecord.ReadParts` parse bounded nested
+records at positions specified by the project structure; there is no candidate scan, flattening or
+resynchronization pass. Dataset, sheet and window records retain their children within the parent, and
+record-boundary tests verify that parsed top-level records preserve the file partition.
 
 ---
 
@@ -323,9 +240,9 @@ sub-header bytes from it. The flat view is derived and is never used to decide a
 **Where:** one record per top-level window. In `SysVariations/NumberOfWindows/OneEmptyWorksheet.opju`
 the worksheet window `Biro` starts at `0xEC` with `80 76`, i.e. tag `0x80` and length `0x76` (118).
 
-A window description is the *named* form of the parent record of the previous section: its content starts with
-a name field instead of a sub-header length byte, and its length byte counts the content exactly, so the record
-ends at `offset + 2 + length` and not at `offset + 1 + length`.
+A window description is the named form of a parent record: its content starts with the window-name
+field instead of an ordinary sub-header, followed by child records and a closing tail. The reader
+uses the declared parent boundary to keep those children and the tail together.
 
 **Shape:** the payload is a name field, a run of child `TLV` records and a short trailing area:
 
@@ -336,62 +253,36 @@ ends at `offset + 2 + length` and not at `offset + 1 + length`.
 |  |    |  |     +-- the name bytes (4 = field length - 2)
 |  |    |  +-------- two zero bytes
 |  |    +---------- field length, counting its own two zero bytes
-|  +--------------- payload length 0x76, above the limit of the plain candidate scan
+|  +--------------- payload length 0x76
 +------------------ tag 0x80..0x9F
 ```
 
-The child run ends at the first byte that is not a candidate tag. Every window of the
-`NumberOfWindows` fixture folder — worksheet, matrix and graph alike — has eight child records and a
-declared length of `114 + length of the window name` (`80 76` for `Biro`, `80 77` for `Quark`, `80 78`
-for `Annika`), so the length byte is always above `0x60`.
+The `NumberOfWindows` fixture folder contains worksheet, matrix and graph descriptions. Their
+child records are nested within each window description, and the declared sizes vary with the window
+name.
 
-**Important:** the plain candidate scan rejects lengths above `MaxTLVLength` (`0x60`), so these
-records used to be swallowed into an unknown region and the window name was invisible. Because only
-lengths that the plain scan rejects can be window descriptions, recognizing them cannot change any
-record that was parsed before.
+**Parser and tests:** `ReadWindowSection` reads descriptions at their expected positions and uses
+the indexed preview images to delimit each following window area. Child records are available through
+`WindowRecord.Children`, not as top-level entries of `Records`. Tests verify the observed name fields,
+children, closing tails and associations with preview images.
 
-**Parser:** `TryReadWindowRecord` accepts a tag `0x80`..`0x9F` with length `0x61`..`0x7F` whose
-payload is `<field length> 00 00 <printable ASCII name>`, followed by at least four child records and
-1..32 trailing bytes. `ParseIntoRecords` calls it when the plain `TLV` attempt fails, and the start of
-a window record is a resynchronization point for gap loops. The parent rule of the previous section is tried
-before it, but cannot take a window description away, because that rule rejects a payload that starts with a
-name field. The child records are *nested*: they are available through `WindowRecord.Children`, not as
-top-level entries of `Records`, so passes that scan `Records` cannot see them.
-
-**Window types:** a window candidate is a matrix when its name matches exactly one matrix dataset
-candidate, a graph when its description holds the application marker in the graph form (see the graph
-section below), and a worksheet in every other case. A notes window is not a window candidate at all,
-because its description carries no name field (see the notes section below). `ApplyMatrixAndGraphWindows`
-and `ApplyNoteWindows` model the windows that are not worksheets, and `ApplyWindowFolders` gives all of
-them the folder path of their project tree entry.
+**Window types:** `ReadWindowKind` determines worksheet, matrix or graph from application markers in
+the nested children. Notes use the separate note-section grammar and are not `WindowRecord`s.
+`ParseWindowRecordToDOM` creates or refines the corresponding book, matrix or graph; the project tree
+associates modeled windows and notes with folder paths.
 
 ---
 
 ## Long name and comment of a window
 
-**Where:** the marker `80 01 FC C0 FF 02 00 39 8C 01 48 8B 04 FF 7F 00 00` sits in the trailing area
-of the window description, *inside* the declared length (`0x154` for `Biro`). The length byte that
-follows the marker is the first byte *behind* the record (`2D` at `0x164`), so the text block
-straddles the record boundary.
+**Where and shape:** the window description ends with a closing record such as
+`8B 04 FF 7F 00 00`. The following window area begins with length-prefixed records; in the `Biro`
+fixture, the text record contains `Ächt\r\nThis is the first window, a worksheet\0`.
 
-**Shape:** `<length> <long name>\r\n<comment>` terminated by `00 0A`. For `Biro`, `2D` = 45 bytes
-hold `Ächt\r\nThis is the first window, a worksheet\0`. A window without a comment has no line break.
-
-**Parser:** `ApplyWorksheetBookMetadata` searches the area of a window (up to the next window
-candidate or the next indexed preview image) for that marker. A book receives the metadata only when
-its name occurs exactly once among the books and once among the windows, and when the area contains
-exactly one decodable long name.
-
-**General form:** the long marker above ends with the six bytes `8B 04 FF 7F 00 00`, and those six bytes
-are the *end of the window description itself* — the trailing block always closes with a record
-`<0x8B|0x9B> 04 FF 7F 00 00`. Of the 253 window descriptions of the corpus, 224 end that way (221 with
-tag `0x8B`, 3 with tag `0x9B`), and 220 of them are followed by a decodable long name block. The 33
-descriptions that match neither rule belong to windows without a long name (e.g. `Book1` of
-`OneWorksheet.opju`, `MBook1` of `Matrix137x179.opju`). The long name of a matrix or graph window is
-therefore read from the block directly behind its description, behind the closing record of the trailing
-block; the marker in front of it is not the same for every window type (`8C 01 48 8B 04 FF 7F 00 00` for
-a worksheet, `9B 04 FF 7F 00 00` for the matrix `Aachen`, `8B 01 60 8B 04 FF 7F 00 00` for the graph
-`Valencia`), which is why only the six closing bytes and the block behind the record are matched there.
+**Parser:** `ReadWindowArea` consumes the framed records within the preview-image boundary. It reads
+the text of the second length-prefixed record, splits it at the first CRLF into the window long name
+and comment, and applies both to the matching worksheet book, matrix or graph. The rest of the
+length-prefixed window records remain represented in the record list.
 
 ---
 
@@ -439,10 +330,10 @@ absent. Worksheet books continue to be derived from dataset names (`Book1_A`) of
 the marker `80 06 04 DE 36 10 03 89` with a preceding little-endian `uint32` native length. It is the
 only place that stores the folder of a window.
 
-In a project that holds no preview image at all, the block is searched for from the `PrvwOPJU` marker
-record on, because there is no last image to start behind. In `NumberOfWindows\OneNote.opju` the marker
-record ends at `0x53` and the tree block starts at `0x21F` with the native length 279, in
-`TwoNotes.opju` it starts at `0x31F` with the native length 427; both files hold only notes windows.
+The tree is read from its known position after the notes and results-log entries, including when a
+project has no preview images. In `NumberOfWindows\OneNote.opju` the marker record ends at `0x53` and
+the tree block starts at `0x21F` with the native length 279; in `TwoNotes.opju` it starts at `0x31F`
+with the native length 427. Both files hold only notes windows.
 
 **Shape of a folder entry:** `80 <header length>` `TLV` whose payload begins with a variable type
 prefix (`01 04 8C 10`, `03 00 00 01 8A 10` or `8D 10`) followed by the parent GUID and the folder's
@@ -461,10 +352,11 @@ record, a terminating zero byte — while the value differs:
 | `80 05 03 00 00 10 82` | A *notes* window. Behind the first byte is the 24 bit little-endian value `00 00 10`, i.e. the file type `0x100000` that the legacy `.opj` project tree uses for notes windows; the leading byte (here `03`) is an object id whose meaning is not established. |
 | `80 07 05 00 00 10 00 01 80` | A notes window of the same form with two additional bytes (here the id is `05`). |
 
-The ordinals refer to the window candidates of `FindWindowCandidates` in file order, and — because a
-notes window lies between them in the file — to the notes windows as well. Corpus statistics over the
-212 files whose tree parses: 210 entries of the short form, 15 entries with an explicit ordinal
-(`81 01 01 80` 9x, `81 01 02 80` 5x, `81 01 03 80` 1x) and 5 notes entries; no other form occurs.
+The explicit ordinals identify windows in file order, not the order in which worksheet books were
+created in the DOM. Notes entries have no explicit ordinal; their positions are inferred from the
+remaining window ordinals and the recognized notes windows. `BookMetadataRegressionTests` mutates a
+fixture so folder entries refer to window ordinals in a different order than book order, and verifies
+that the resulting folder paths still attach to the intended books.
 
 A notes entry contributes no ordinal of its own. The ordinal is recovered by elimination: the ordinals
 that no other file entry uses are exactly the positions the notes windows have in the file order of all
@@ -496,18 +388,12 @@ file starts at `0x12D` with the native length 515, so it ends at `0x32C`; the ro
 tolerates. None of these files holds a window, which shows that the tree block and its folder entries are
 written independently of the windows they would list.
 
-**Parser:** `TryReadFolder` parses the generic entry framing, so an entry of an unknown form is skipped
-rather than rejecting the whole tree; only the entries of a known form contribute an ordinal or a notes
-path, and every folder entry contributes its path. `TryReadProjectTree` locates the block and accepts it
-only when it parses without leftovers and lists every window exactly once - a notes entry counts as a
-listed window only when a notes window was
-actually recognized, and the tree is rejected as a whole when the free ordinals are not exactly the
-positions of the notes windows. As a safety net for a notes window that escapes recognition, the block is
-then read a second time with the notes entries ignored, which keeps the folders of the other windows
-readable; no file of the corpus needs that second pass. `ApplyWindowFolders` applies a path to the book,
-matrix or graph whose name is unique among the window candidates and among the modeled windows, and it
-reports every folder path of the accepted tree in `Folders` - a project that holds no window at all
-therefore still yields its folder structure.
+**Parser and tests:** `ReadProjectTree` frames the tree, and `ApplyProjectTree` parses the root and
+nested folder entries, maps each supported file-entry value to a window ordinal or notes folder, and
+checks that the explicit ordinals account for all described windows while the remaining ordinals
+match the notes entries. Unknown file-entry forms are rejected. The regression test that swaps folder
+entry ordinals verifies that paths follow window order rather than book creation order. Parsed folder
+paths are exposed in `Folders`, including for projects without windows.
 
 ---
 
@@ -515,11 +401,10 @@ therefore still yields its folder structure.
 
 **Where:** a notes window description does not carry its name in a name field. In
 `NumberOfWindows\OneNote.opju` the description of `Lenja` starts at `0xFB` with `80 3F` (length 63) and
-its payload begins `01 1A 80 01 1A` instead of `<field length> 00 00 <name>`, so `TryReadWindowRecord`
-does not recognize it and the description stays inside an unknown region. The name is carried by the
-record `93 06 "Lenja\0"` at `0x13B`, whose tag byte is the last byte inside the declared length of the
-description — the declared length is one byte too long, comparable to the known `PrvwOPJU` short-length
-special case.
+its payload begins `01 1A 80 01 1A` rather than a window-name field, so it is handled by the
+separate notes-entry grammar rather than as a `WindowRecord`. The name is carried by the record
+`93 06 "Lenja\0"` at `0x13B`, whose tag byte is the last byte inside the declared length of the
+description.
 
 **Shape:** behind the name record follows `0A <length> <text> 00 0A`, where the length counts the text
 bytes and the terminating NUL. The text holds the long name, the comment and the content of the note:
@@ -528,12 +413,10 @@ line.`. Long name and comment are separated by `\r\n` as in every other window t
 behind a line feed that is *not* preceded by a carriage return. The name record tag is `0x93` in three
 fixtures and `0x96` in `OneEmptyWorksheet_OneMatrixOneWorksheetOneNote.opju`.
 
-**Recognition:** the sequence `<93|96> <len> <printable name> 00 0A <len> <text> 00 0A` was searched for
-throughout the corpus: it matches exactly the five notes windows that exist there and nothing else. The
-description itself is not used for recognition, because its child run is not stable — the record holding
-the modification date is a plain `TLV` in some fixtures (`80 10 <creation> <modification>`, `80 11 ...`)
-and starts with the non-tag bytes `C0 55` in others, which cuts the child run short and would make a
-child-count rule unusable.
+**Parser:** `ReadNoteOrFolderSection` identifies note entries by the leading `0x01` payload byte and stops at the
+results-log description, whose payload begins with `0x9D`. `ReadNoteEntry` uses the declared description length to locate
+the name-tag byte (`0x93` or `0x96`), then reads the length-prefixed name and text and validates the closing block. The
+record holding the modification date can vary between fixtures, so it is not used to determine note-entry boundaries.
 
 **Window ordinal:** the project tree lists the notes window without an ordinal (see the section above).
 The ordinal is recovered by elimination: the ordinals that no other file entry uses must be exactly the
@@ -549,11 +432,9 @@ the notes window `Lenja` (see the project tree section above). The 5 notes entri
 belong to the 5 notes windows one to one, which is what makes the elimination rule and the pairing by
 order reliable.
 
-**Parser:** `FindNoteWindowCandidates` collects the notes windows by the signature above and decodes
-name, long name, comment and content; `ApplyNoteWindows` builds a `Note` for every one of them, and
-`ApplyWindowFolders` gives them the folder path of their tree entry. Notes windows are not added to
-`FindWindowCandidates`, because the passes that use the record index of a window candidate (sheet names,
-column widths, book metadata) cannot work with a description that is not a parsed record.
+**Parser:** `ReadNoteOrFolderSection` reads each notes entry as part of the note-section grammar and
+creates its `NoteRecord`; `AddNoteToDOM` separates the note text from the window long name and
+comment. The project-tree pass assigns the note's folder. A note has no `WindowRecord` description.
 
 ---
 
@@ -572,19 +453,18 @@ description differs in two further children: its third child is `82 04 20 19 3B 
 matrix has `81 01 20`, and the record that holds the two dates is `85 11 <creation> <modification>`
 where the others have `86 10 <creation> <modification>`.
 
-**Parser:** `IsGraphWindowRecord` requires the `ORIGIN` child to have tag `0x81` and payload exactly
-`ORIGIN`, and rejects the description when any child of tag `0x83` ends with `ORIGIN`. The first child
-tag of a description cannot be used for this: it ranges over `0x89`..`0x95` for worksheets and matrices
-and is `0x8E` for the graph, but `0x8E` also occurs for the matrix `MComplex`.
+**Parser and tests:** `ReadWindowKind` matches the application marker in the nested child records:
+worksheet and matrix markers have tag `0x83` with their respective four-byte prefixes, while a graph
+marker has tag `0x81` and the `ORIGIN` payload. It rejects a missing, duplicate or unrecognized
+marker rather than inferring the window type from its name or first child.
 
 ---
 
 ## Matrix windows and the name of a matrix sheet
 
-**Where:** a matrix window is announced by its matrix dataset — the name record that is followed by the
-matrix type marker `90 02 CA 50` or `CA 51` (see `FindMatrixDatasetCandidates`). The tag of that name
-record is `0x95`, `0x96` or `0x97`; `0x96` was not accepted before and occurs twice in the corpus, both
-times for the matrix `Aachen` of the `NumberOfWindows` fixtures.
+**Corpus association:** each matrix window's name matches a matrix dataset name. A matrix dataset has a name record
+followed by the matrix type marker `90 02 CA 50` or `CA 51`; the name record tag is `0x95`, `0x96` or `0x97`.
+The `0x96` form occurs twice in the corpus, both times for the matrix `Aachen` of the `NumberOfWindows` fixtures.
 
 **Shape of a matrix sheet description:** the sheet of the three `NumberOfWindows` matrices ends with
 
@@ -592,19 +472,18 @@ times for the matrix `Aachen` of the `NumberOfWindows` fixtures.
 81 01 06 | 90 08 <8 bytes> | 89 01 25 | 80 01 F7 | C0 FF 8E 04 FF 01 00 04 A4 09 <name> 0A 00 10 01
 ```
 
-which is the sheet-with-columns signature of a worksheet (`TryReadWorksheetSheetName`) with the ordinal
-marker `84 01 07` replaced by `81 01 06` and the `88 08 <8 bytes>` record replaced by
-`90 08 <8 bytes>`. The name block framing is identical. The signature occurs three times in the corpus,
+which resembles the worksheet sheet-with-columns signature, with the ordinal marker `84 01 07`
+replaced by `81 01 06` and the `88 08 <8 bytes>` record replaced by `90 08 <8 bytes>`. The name
+block framing is identical. The signature occurs three times in the corpus,
 in the three matrix fixtures of `NumberOfWindows`, and always names the sheet `Maßricht`; the value `25`
 behind `89 01` is not interpreted. The matrix sheets of the other matrix fixtures (`MBook1`, `MReal`,
 ...) are not described this way — their names are only visible through the `94 FF FF 01 00` sheet-name
 signature — so a matrix window without such a sheet description keeps an empty sheet list.
 
-**Parser:** `TryReadMatrixSheetName` reads the signature above from the records of the window area of a
-matrix window; `ApplyMatrixAndGraphWindows` creates a `Matrix` for a window whose name matches exactly one
-matrix dataset candidate, and gives it the sheets found in its window area. A matrix window is not turned
-into a `Book`, because it has no columns: `AddWindowOnlyBooks` only accepts the sheet-without-columns
-signature of a worksheet, which a matrix sheet description does not match.
+**Parser:** `ReadWindowArea` reads the matrix sheet description, name and coordinate properties
+within the image-bounded area. `ApplyMatrixSheetName` uses the sheet's declared column count and the
+matrix dataset item count to populate the sheet; matrix windows are modeled as `Matrix` objects, not
+worksheet `Book`s.
 
 ---
 
@@ -619,23 +498,25 @@ contains no preview image at all, therefore it has neither an image table nor a 
 anywhere. Those files hold only notes or folder windows, which matches the observation that every fixture with a
 preview image contains at least one worksheet, matrix or graph window.
 
-**Parser:** `OriginOpjuParser.RegisterEmbeddedImages` and `OriginOpjuRecordParser.ReadImageTable` both skip the image
-table when the pointer is zero. A zero pointer is a missing image table, not a truncated one, so it must not be reported
-as an invalid table; scanning simply continues behind the marker record.
+**Parser and tests:** `ReadImageTable` treats a zero pointer as an absent table and returns no images;
+nonzero pointers are validated against the table and image bounds. The regression test for projects
+without preview images verifies that the pointer is zero and that neither PNG nor image-table records
+are produced.
 
 ---
 
-## End of a text column value block
+## Text column value blocks
 
-**Where:** behind the last string of the value block of a text column.
+A text value block stores the `0x0A` introducer, kind byte, item count and one length-prefixed UTF-8
+string per row. Each string length must be below `0x80`; empty strings have length zero. The block
+boundary is established in the same way as other value blocks: by the envelope's byte count when
+present, and by walking the declared items when their encoding is self-terminating. The variable-
+length-prefixed record and spacer after the block are separate records and are not part of its text
+items.
 
-**Shape:** the block ends with `02 01 00 0A`, or with a longer run of zero bytes closed by `0A 00`
-directly in front of the window description of the sheet. That window description is a record of its
-own, so its bytes must not be read as part of the value block.
-
-**Parser:** `TryDecodeTextDataset` verifies the seven bytes `00 00 00 00 00 0A 00` plus a following
-candidate tag (`0x80`..`0x9F`) against the raw project bytes instead of reading them through the
-records of the block.
+**Parser and tests:** `WalkValueBlockItems` frames text rows and `DecodeTextItems` validates and
+decodes the strings. Dataset-section tests parse all fixtures, and the text-content variations check
+the decoded values.
 
 ---
 
@@ -658,32 +539,17 @@ its kind byte `04` or `05`, and the byte directly behind a block of the announce
 the next section shows that this byte is the length of a second block.
 
 The length field is only filled in for the element types that announce their element width in front of
-the envelope. The envelopes of text columns and of single precision columns hold a filler instead, so
-the blocks of those columns cannot be bounded this way and stay unknown regions.
+the envelope. The envelopes of text columns and of single precision columns hold a filler instead; these blocks are
+bounded by walking their self-terminating item encodings.
 
-**Parser:** `ScanRecordStream` consumes the block while it scans. `TryReadValueBlockEnvelope` recognizes the
-envelope from the record itself — tag `0x9B` or `0x9D`, 24 payload bytes starting with `18 00 00 00 00 00 00 00`,
-and a stated count in a plausible range — and `TryGetValueBlockSpan` confirms it against the bytes around it:
-the separating byte must be `0A`, the first byte of the block must be `04` or `05`, the byte behind the block
-must be `00` or `02`, and the announced range must not hold the header of another dataset. Where both agree, the
-scan emits a `ValueBlockEnvelopeRecord` that carries the announced count and the block range, a one-byte unknown
-region for the separating `0A`, and a single `ValueBlockRecord`, and continues at the end of the block. Doing
-this during the scan is necessary and not merely cosmetic: a block of value bytes is full of coincidental
-candidate records, and a resynchronization loop inside a block steps over the record behind it, which is the
-parent description of the next dataset.
-
-No second pass over the record list is needed any more. The envelope states the boundary, so the scan applies it
-where it reaches the envelope, and a separate merge step would only be able to guess which of the candidate
-records the scanner invented inside a block belong to it. Requiring a worksheet dataset descriptor in front of
-the envelope, as an earlier version did, hid that: it bounded the blocks of worksheets only and left the block
-above as one unknown region `0A 05 F1 1A E2 35 65 00 …`. Without that precondition the corpus gains three
-bounded blocks of six bytes each, in `NumberOfWindows/OneEmptyWorksheet_OneMatrix.opju`,
-`NumberOfWindows/OneEmptyWorksheet_OneMatrixOneWorksheet.opju` and
-`NumberOfWindows/OneEmptyWorksheet_OneMatrixOneWorksheetOneNote.opju`, and no already bounded block of the
-corpus changes its bounds. The record has a boundary of its own, so the byte reconstruction in
-`TryCopyRecordBytes` re-adds no TLV framing for it, and the scanner no longer invents TLV records out of value
-bytes: the spurious `TLV Tag=86` that used to start in the middle of the block of
-`OneBookOneSheetOneDoubleColumnWith7Numbers.opju` is gone.
+**Parser:** `ReadDataColumn` reads the parent description, envelope and block in sequence. The
+24-byte envelope's eight-byte field at payload offset 8 gives the block byte count, or the filler
+`0x2222222222222222` indicates that no count is stored. The block begins with `0x0A`; its kind,
+item count and values are then validated by `ReadValueBlock`. When the envelope provides a count,
+the parser also walks supported item encodings and rejects a mismatch. When no count is present,
+only a self-terminating item encoding can establish the boundary; otherwise parsing fails rather
+than guessing. The value-block record includes the `0x0A` introducer, and the following
+length-prefixed record and spacer are read separately.
 
 ---
 
@@ -719,9 +585,8 @@ and for tag `0x95` it always starts with `01 23`, the name `_MSER_STRINGS_PSET`,
 The record of tag `0x95` is not a column record: all 21 of them sit directly behind the parent description
 whose name record holds the sheet name (`Book1_A`, `Biro_A`, …), one per worksheet. In
 `SysVariations/TextNumericContent/OneBookOneSheetOneColumn_FourStrings.opju` that string list is where the four
-cell values of the TextNumeric column (`Müller`, `Meier`, `Schultze`, `Lampe`) are stored, which is why the
-record looks like the announcement of a TextNumeric data block. The internal structure of the string list is
-not decoded yet.
+cell values of the TextNumeric column (`Müller`, `Meier`, `Schultze`, `Lampe`) are stored. The parser now decodes and
+validates the length-prefixed pool, including its compressed form, before resolving TextNumeric references.
 
 **Not every envelope states a count:** 68 further records of the same shape hold the filler
 `22 22 22 22 22 22 22 22` in the count field instead of a length (51 of tag `0x9B`, 17 of tag `0x9D`), so the
@@ -733,10 +598,11 @@ the block content repeated cyclically to eight bytes (192 of the 196 cases with 
 blocks they look like a checksum over it (for example `92 7E 6A DC F9 B2 8E 80`). Their meaning is still
 unknown.
 
-**Parser:** the scan bounds the blocks of tags `0x9B` and `0x9D` this way already, as described above. The
-regions behind the records of tag `0x95` are not recognized as envelopes yet and are still one unknown region
-each, although the same rule bounds them; the second block behind them is the first place where the strings of
-a sheet can be read.
+**Parser:** `ReadDataColumn` reads the 24-byte envelope at the known position after each dataset
+parent, and `ReadRunBehindValueBlock` handles the tag-specific record that follows the block. Tag
+`0x95` carries the TextNumeric string pool; its length-prefixed body is passed to the pool decoder.
+The pool is decompressed and validated before text references in the value block are decoded (see
+"Text/numeric row references and compressed string pools").
 
 ---
 
@@ -795,12 +661,18 @@ that state a length 36 have no plausible width record in front of them and 36 mo
 which does not matter, because the envelope bounds those.
 
 **What is behind the block** is fixed per envelope tag, which is how the walking rules were checked for the
-blocks without a stated length. Behind a block of tag `0x9B` always come the four bytes `02 01 00 0A`, behind a
-block of tag `0x9D` always the two bytes `00 00`, and behind the single block of tag `0x8B` the same two bytes;
-all of them are followed by zero padding, and at the end of a data column section by the terminator
-`00 00 00 00 00 0A 00` described in the next section. All 563 blocks of those three tags follow this pattern.
-A record tag is never zero, so skipping the padding cannot run into a record. The region behind a block of tag
-`0x95` is the string pool of the sheet, a length prefixed run closed by `0A`, and is not decoded.
+blocks without a stated length. Behind a block of tag `0x9B` always comes the four-byte variable-length-prefixed
+record `02 01 00 0A` (length 2, content `01 00`, closed by `0A`); it is followed by a three-byte zero spacer. Behind
+blocks of tag `0x9D` and the single block of tag `0x8B` comes the one-byte empty variable-length-prefixed record `00`,
+followed by the same three-byte zero spacer. All 563 blocks of those three tags follow this pattern. At the end of a
+data column section the spacer is followed by the terminator `00 00 00 00 00 0A 00` described in the next section;
+otherwise it is followed by the next column, with any additional zero padding before it. The region behind a block of
+tag `0x95` is the length-prefixed string pool of the sheet, closed by `0A` and followed by the three-byte spacer. The
+pool is decompressed and validated before the TextNumeric value references are decoded. In the systematic
+`TextNumericContent` variations, every column with only numeric values has a block of tag `0x9B` followed by
+`02 01 00 0A`, while the variations containing strings have a block of tag `0x95` followed by the length-prefixed
+string pool. Thus the hypothesis holds for those variations, with the envelope tag distinguishing the two cases;
+it is not a general rule for blocks of other envelope tags.
 
 **Verification:** walking the items reproduces the end announced by the envelope wherever both are available.
 Reading every data column of the corpus (see the next section) yields 607 value blocks, 509 of them bounded by
@@ -811,12 +683,12 @@ shows the whole chain: the parent description at `0xE5`, the envelope of tag `0x
 its count field, the block `0A 05 27 4E 00` from `0x130` to `0x135` - 39 items, one run of 39 equal values, the
 value stored as the single byte `00` - and the region `02 01 00 0A` from `0x135` on.
 
-**Parser:** `ReadValueBlock` reads the kind byte and the item count, `GetItemDescriptor` determines the item
-type from the children of the parent record, and `WalkValueBlockItems` walks the runs of Text, Single, Double
-and integer items. When the envelope states a length and the walk agrees, the block is bounded by both; when
-they disagree an `InvalidDataException` is thrown. When the envelope states no length and the encoding of the
-items is not self-terminating - TextNumeric, complex numbers, or a descriptor that could not be read - a
-`NotSupportedException` is thrown instead of guessing the end.
+**Parser:** `ReadValueBlock` reads the `0x0A` introducer, kind byte and item count. `GetItemDescriptor` determines the
+item type from the dataset parent, and `WalkValueBlockItems` frames self-terminating Text, TextNumeric, Single, Double
+and integer items. `ParseDataSetToDOM` decodes values while creating the column, using the associated string pool for
+TextNumeric references. When the envelope states a length and the walk agrees, the block is bounded by both; when they
+disagree an `InvalidDataException` is thrown. Complex numbers and datasets with an unreadable descriptor do not reveal
+their block end, so an envelope without a length for those encodings causes a `NotSupportedException` rather than a guess.
 
 **Complex values:** the `NumericComplexContent` systematic variations show that the same block holds both components,
 not separate blocks. A blank run uses `65 64` after its row control; for example, the empty 39-row column is
@@ -870,11 +742,10 @@ unsigned element type; behind its block the run is empty, exactly as behind tag 
 7, 5 in 18, 6 in 2, 7 in 1, 8 in 2, 9 in 13, 10 in 1, 12 in 1, 24 in `WksThreeGroups.opju` and 36 in
 `WksDifferentDiagramAssoc.opju`.
 
-**Parser:** `ReadDataColumnSection` loops over `ReadDataColumn`, which reads one parent description, its envelope,
-the value block and the run behind the block. `ReadRunBehindValueBlock` checks the length, the content and the
-separator byte of that run against the tag of the envelope and throws an `InvalidDataException` for any other
-shape. The padding and the terminator are emitted as one unknown region so that the record list stays an exact
-partition of the file.
+**Parser:** `ReadDataColumnSection` reads columns sequentially until it reaches the shared window-section
+header. For each column, `ReadDataColumn` reads the parent, envelope, value block and tag-specific
+length-prefixed run. `ReadRunBehindValueBlock` validates that run and its three-byte spacer. Padding is
+retained in the record list, and the section terminator is represented by a `WindowSectionHeaderRecord`.
 
 ---
 
@@ -969,43 +840,40 @@ the sequential read covers is rejected, because those bytes would then belong to
 
 ## The window section follows the data column section
 
-**Where:** at the first byte behind the terminator of the data column section. `ParseIntoRecords` calls
-`ReadWindowSection` at that offset, so the section is entered without searching for it.
+**Where:** at the first byte behind the data-column terminator. `ParseIntoRecords` recognizes that seven-byte
+boundary marker as the header of the window section, then reads the window entries and their terminator without searching.
 
-**Shape:** the section either starts with the description of a window or is empty:
+**Shape:** every window section has the same seven-byte marker at its start and end:
 
 ```text
-WindowSection := WindowDescription | Terminator
+WindowSection := Header WindowEntry* Terminator
+Header        := 00 00 00 00 00 0A 00
 Terminator    := 00 00 00 00 00 0A 00
 ```
 
-**The criterion:** in 226 of the 233 files of the corpus the byte behind the data column terminator is the tag `0x80`
-of a window description, whose declared length is between `0x73` and `0x7f`. In the remaining 7 files that byte is
-`00`, and a record tag is never `00`, so those seven bytes can only be the padding and the terminator of an empty
-section: the terminator is a *generic* section terminator and not something the data column section introduced. The 7
-files are `SysVariations/NumberOfFolders/{NoFolder,OneFolder,TwoFolders,TwoFoldersOneSubfolder,TwoFoldersTwoSubfoldersOneSubfolder}.opju`
-and `SysVariations/NumberOfWindows/{OneNote,TwoNotes}.opju` - the windows of those projects are folders or notes, and a
-notes window has no description with a name field (see the notes section above).
+The header is shared with the data-column section: it is the data-column terminator, and the first window (if any)
+follows it directly. With no described windows, the same header is followed immediately by the window terminator. The
+terminator is also present in projects whose windows are only folders or notes, because those have no ordinary window
+description.
 
-**Evidence for the generic terminator:** in the five folder projects the empty window section is followed by
-`00 0A 00 00 00 00 0A 00` and by the project tree section of the folders, which starts with
-`80 13 9D 10 <GUID> <GUID> B5 0B "ResultsLog" 00 0A` and is itself closed by the same seven terminator bytes.
+**Corpus check:** all 247 project files have exactly one `WindowSectionHeaderRecord` and one
+`WindowSectionTerminatorRecord` with the marker bytes above. In projects with described windows, the header ends exactly
+at the first window description; in the seven projects without them, it ends exactly at the section terminator. The five
+folder-only projects and `OneNote.opju`/`TwoNotes.opju` are the empty-window examples.
 
 **Framing of a description:** the tag is `0x80` in all 226 descriptions, and their declared lengths are `0x73` (19
-times), `0x76` (16), `0x77` (157), `0x79` (4), `0x7A` (4), `0x7E` (2) and `0x7f` (24). Every one of them is above
-`MaxTLVLength` (`0x60`), which is what tells a window description apart from a plain record at that place. The payload
+times), `0x76` (16), `0x77` (157), `0x79` (4), `0x7A` (4), `0x7E` (2) and `0x7f` (24). The payload
 is the name field `<field length> 00 00 <name>` - the field length counts its own two zero bytes but *not* its length
 byte, so the field spans `field length + 1` bytes - then the child records, then the trailing block. The name bytes are
 printable ASCII in every description.
 
-**The child run:** the descriptions hold 6, 7, 8 or 9 child records (8 in 223 of them). Their run ends at the first
-byte that cannot start a plain record which still fits into the description: in 225 descriptions that byte is not a
-record tag at all, and in `OneWorksheetWithTwoSheets.opju` it is the tag `0x86` whose length byte `0xC0` would extend
-past the description boundary. That final remainder is retained as an `UnknownRegionRecord`, not treated as a valid
-child. Child records with a proven parent boundary may use the full byte-sized length; a child that exceeds that
-boundary still throws except for this window-description remainder. The trailing block is 23..52 bytes long (25 bytes
-in 218 descriptions) and always closes with the record `<0x8B|0x9B> 04 FF 7F 00 00`, i.e. with the six closing bytes
-already described in the section about the long name of a window.
+**The child run:** the descriptions hold 6, 7, 8 or 9 child records (8 in 223 of them). `WindowRecord.Read` parses
+children within the description's declared boundary. `0xC0 0xFF` is retained as a two-byte opaque region; a non-tag
+remainder, or a child that would extend beyond the boundary, is retained as an opaque tail. In
+`OneWorksheetWithTwoSheets.opju`, the `0x86` child would extend beyond that boundary and is therefore not parsed as a
+child. The trailing block is 23..52 bytes long (25 bytes in 218 descriptions) and always closes with the record
+`<0x8B|0x9B> 04 FF 7F 00 00`, i.e. with the six closing bytes already described in the section about the long name of
+a window.
 
 **Every window is closed by its preview image:** no byte in front of a description announces the next one - neither the
 description nor any record behind it holds an offset or a length that points further - so the image table is the only
@@ -1013,7 +881,7 @@ landmark that leads on from one description to the next. A window entry and the 
 
 ```text
 WindowEntry := WindowDescription Content PreviewImage 0A
-WindowSection := ( WindowEntry+ Terminator ) | Terminator
+WindowSection := Header WindowEntry* Terminator
 ```
 
 The table holds exactly one entry per window description: the 226 projects with window descriptions have 257
@@ -1027,29 +895,21 @@ the one at `0x5643`.
 
 **Verification of the rule:** for every one of the 257 windows, the image that closes its description stands behind the
 end of the description, the byte behind the image is the image end marker `0A`, and the next description starts exactly
-one byte behind that marker. After the last image of a project no further description appears, and all 226 projects
-hold the eight bytes `0A 00 00 00 00 00 0A 00` there: the end marker of the last image followed by the generic section
-terminator. The last image of a project always ends between `0xCD` and `0x3D0` bytes in front of the image table, so
-the table always stands behind the terminator of the window section.
+one byte behind that marker. After the last image of a project no further description appears; the image end marker is
+followed by the seven-byte window terminator. The last image of a project always ends between `0xCD` and `0x3D0` bytes
+in front of the image table, so the table always stands behind the terminator of the window section. The corpus-wide
+section-marker test verifies the header and terminator records for all 247 projects.
 
-**The content between a description and its image** is between `0x662` and `0x2764` bytes long and is not framed: it
-starts with the long name and comment block `<length byte> <long name> 0D 0A <comment> 00 0A` and continues with storage entries that
-are not TLV records in the sense of the sequential read, e.g. `1B 01 0B "SYSTEM" ...` or `C4 01 01 0B "Script" ...`.
-That region is therefore reported as an unknown region until its framing is known.
+**The area between a description and its image** contains length-prefixed window metadata and, for
+worksheet or matrix windows, the sheet description and its metadata. The parser reads these blocks
+within the boundary established by the corresponding preview image; worksheet page settings are
+skipped, while sheet names, column designations, and supported window metadata are decoded.
 
-**Parser:** `ReadWindowSection` walks the windows of the section. It accepts the terminator of an empty section, and
-otherwise calls `ReadWindowRecord` for every window, consumes the preview image that closes it and continues behind the
-`0A` behind that image. It throws an `InvalidDataException` if a window description has no preview image left, if the
-preview image of a window stands inside its description, if the byte behind a preview image is not `0A`, if the section
-is not terminated behind the last preview image, or if the section closes before all preview images of the project are
-used. `ReadWindowRecord` itself throws for a declared length that is not
-above `MaxTLVLength` or is above `MaxParentLength`, for a payload that does not start with the name field, for a name
-that does not fit or holds a non printable byte, for a description with fewer than four child records, for a trailing
-block shorter than its closing record, and for a description that does not close with `<0x8B|0x9B> 04 FF 7F 00 00`.
-A window becomes a `WindowRecord` holding the name and its child records, and its preview image is emitted as a
-`PngRecord` at the place where it closes the window, so the record list stays an exact partition of the file in
-ascending offset order. The terminator of the section is emitted as an unknown region. The resynchronizing reader of
-the old parser recognizes the same records wherever it meets them (see the section about window description records).
+**Parser and tests:** `ReadWindowSection` reads descriptions and their preview images in file order,
+checks the image terminator and section terminator, and delegates the bounded intervening bytes to
+`ReadWindowArea`. That reader applies the window long name/comment and reads worksheet or matrix
+sheet metadata. Tests verify the window/image one-to-one order and section boundaries across the
+fixture corpus.
 
 ## The note and folder section holds the notes, the results log entry and the project tree
 
@@ -1060,8 +920,8 @@ behind the last record of the window section, so the section is entered without 
 terminator, then the project tree:
 
 ```text
-NoteSection   := SeparatorRun* NoteEntry* ResultsLogEntry Terminator TreeBlock
-SeparatorRun  := <zeros> 0A
+NoteSection   := Header NoteEntry* ResultsLogEntry Terminator TreeBlock
+Header        := 00 0A 00 00 00 00 0A 00
 NoteEntry     := 80 <len> <payload[len]> <nameLen> <name> 00 <textLen> <text> 00 0A <block[63]>
                   payload[0] = 01, payload[len-1] = 93 | 96
 ResultsLog    := 80 <len> <payload[len] = 9D ... B5> 0B "ResultsLog" 00 0A 01 00 0A
@@ -1079,22 +939,17 @@ the place of a tag can only be the padding of the terminator that closes the sec
 with `01` is a notes description, and the description of the entry in the results log is the only one of the section
 whose payload starts with `9D`; that is what ends the run of notes entries without searching.
 
-**The separator runs in front of the section are not counted:** the projects hold three or four of them - the two
-projects of the `NumberOfFolders` folder and `OneWorksheet.opju` hold three, `TwoNotes.opju` holds four - so the parser
-skips separator runs until a record follows instead of calling `TrySkip000ASeparator` a fixed number of times. Calling
-it a fixed number of times is also what made the two calls in front of the data column section and in front of the
-window section swallow the terminators of those two sections: the runs `00 00 00 00 00 0A` and `00 00 00 00 00 00 0A`
-that `NoFolder.opju` holds at `0xE5` are the data column terminator and the window section terminator, and only the
-section readers themselves tell a terminator from a separator, because only they know how many zero bytes a terminator
-of their section carries.
+**The section header is the fixed eight-byte marker** `00 0A 00 00 00 00 0A 00`. It follows the window-section
+terminator directly and ends immediately before the first notes entry or the results-log entry. In the record view it is
+two `Separator000ARecord`s (`00 0A` and `00 00 00 00 0A`) followed by one zero filler byte. All 247 projects carry this
+header and the eight-byte terminator below; the corpus-wide section-marker test checks both records and their adjacency.
 
 **The declared length of a notes description is short by one byte:** the tag byte of the name record behind the
 description is the last byte the declared length counts, exactly like the length byte of a parent record counts one
 byte more than its payload. In `SysVariations/NumberOfWindows/OneNote.opju` the description at `0xFB` declares `0x3F`
 bytes, its payload starts `01 1A 80 01 1A 80 06 ...` and ends with `... 92 50 93`, so the name record `93 06 "Lenja" 00
-0A` starts at the last declared byte. The five notes of the corpus declare 61, 63, 63, 64 and 67 bytes - all of them
-below `MaxTLVLength`, so the length rule of a window description does not apply here. The tag of the name record is
-`93` in four notes and `96` in one.
+0A` starts at the last declared byte. The five notes of the corpus declare 61, 63, 63, 64 and 67 bytes. The tag of the
+name record is `93` in four notes and `96` in one.
 
 **Name and text of a notes window:** both are framed by their byte count alone, which counts the terminating `00` byte,
 and both are closed by a single `0A` byte. The text keeps the line breaks it holds in the file: the text of the note
@@ -1115,16 +970,15 @@ name and the text, and neither has a record tag: `0B "ResultsLog" 00 0A` and `01
 the text is empty in every project of the corpus. This is the record the section about the window section already
 reported as `80 13 9D 10 <GUID> <GUID> B5 0B "ResultsLog" 00 0A`.
 
-**The terminator of the section** is eight bytes: six `00` bytes, a `0A` and a `00`. The generic section terminator of
-the data column and window sections carries only five `00` bytes before its `0A`, so the two are told apart by the
-number of zero bytes in front of the `0A`.
+**The terminator of the section** is eight bytes: six `00` bytes, a `0A` and a `00`. The parser emits it as a
+`NoteSectionTerminatorRecord`; it is immediately behind the results-log entry.
 
-**The project tree names the folders and the sheets of the project.** It is the only place that lists the folders and
-the books, matrices, graphs and notes they hold, so it is also the place where the sheet names of a project are
-declared; its entries are described in the section "Project tree: folder entries and their file entries". The block is
-introduced by its byte count as a 32 bit little-endian integer, a `0A` byte and the marker
-`80 06 04 DE 36 10 03 89`. Like the length byte of a parent record, the byte count counts one byte more than the run
-behind it, so the block ends at `length field offset + 1 + declared length`.
+**The project tree declares the folder hierarchy and associates file entries with windows.** Window,
+worksheet-sheet and matrix-sheet names are read from their window descriptions and window areas; note
+names are read from note entries. The tree supplies folder paths and file-entry ordinals, as described
+in "Project tree: folder entries and their file entries". The block is introduced by a 32-bit
+little-endian byte count, a `0A` byte and the marker `80 06 04 DE 36 10 03 89`. Like a parent
+record's size field, the count includes the marker byte that follows the length field.
 
 **Evidence for that framing:** in every project that holds an image table, the byte the byte count announces is exactly
 the offset the pointer of the preview record announces for the table - 226 of the 247 projects of the corpus, all of
@@ -1133,16 +987,10 @@ only; their tree ends inside the zero padding in front of the records that close
 `SysVariations/NumberOfFolders/NoFolder.opju` starts at `0x128`, declares `0x4D` bytes and ends at `0x176`, where the
 records that close the file begin.
 
-**Parser:** `ReadNoteOrFolderSection` skips the separator runs, reads the notes entries until the padding of the
-terminator or the results log entry follows, reads the results log entry, requires the terminator and reads the project
-tree. It throws an `InvalidDataException` if a notes description is truncated, does not start with `01`, is not followed
-by the name record `93` or `96`, or if its name, its text or its closing block does not have the described shape; if the
-description of the last entry does not start with `9D` and end with `B5`; if that entry is not named `ResultsLog`; if the
-terminator is missing; or if the byte count of the project tree does not frame a block that stays inside the file, is
-not introduced by `0A` or is not followed by the marker. A notes entry becomes a `NoteRecord` holding the name and the
-text of the window, the results log entry a `ResultsLogRecord`, the terminator a `NoteSectionTerminatorRecord` and the
-tree a `ProjectTreeRecord` whose payload holds the unread entries of the block. Every record spans the whole bytes of
-its entry, so the record list stays an exact partition of the file in ascending offset order.
+**Parser:** `ReadNoteOrFolderSection` reads the notes entries in sequence, then the results-log entry,
+section terminator and length-bounded project tree. It validates their framing and required markers,
+retaining notes and results-log entries as records and the tree as a `ProjectTreeRecord`. The section
+records preserve the file's byte boundaries.
 
 ---
 
@@ -1194,14 +1042,12 @@ than one sheet are `OneWorksheetWithTwoSheets.opju` and the variations
 `SysVariations/NumberOfSheets/OneBookOneSheetTwoColumns_{1MoreSheet,2MoreSheets,3MoreSheets}.opju`; a sheet number that no
 dataset uses yields an empty sheet.
 
-**Parser:** `ParseDataSetToDOM` reads the description with `ReadDatasetDescription`, splits the dataset name into window,
-column and sheet number and inserts the column into the DOM: a worksheet dataset becomes a `SpreadColumn` of the `Sheet`
-of the `Book` it names, a matrix dataset becomes a dataset of the `Matrix` it names and pads the sheets of that matrix up
-to the announced sheet number. The value block itself is kept as it is encoded - its bytes, its element width and its
-item count are stored on the column - because decoding the items into cell values is a separate pass. It throws an
-`InvalidDataException` if the parent record holds no plausible element width record, if the name record is missing, empty
-or holds a control character or invalid UTF-8, or if the descriptor is missing, does not have the described shape or
-announces a dataset kind other than `0x10`, `0x50` and `0x51`.
+**Parser:** `ReadDataColumn` reads the parent, obtains the item descriptor from its children, bounds
+the value block and reads any string pool before calling `ParseDataSetToDOM`. The parser creates a
+worksheet `SpreadColumn` under the book and sheet from its dataset name, or a matrix dataset under
+the named matrix and sheet. It preserves the encoded value-block bytes and metadata on the column and
+also decodes cell values during parsing; complex columns retain separate real and imaginary values.
+Invalid width, name or descriptor shapes are reported as data errors rather than silently skipped.
 
 ---
 
@@ -1232,35 +1078,33 @@ that are *Julian day numbers* - `2440587.5` is the Julian day number of the unix
 doubles in a child `85 11 <one byte prefix> <creation> <modification>`. The decoded values are plausible editing
 timestamps, e.g. the window `Book1` of `DateTimeColumns.opju` is created at Julian day `2460629.768831` and modified at
 `2460629.772199`. The stored value names no time zone, so the parser reports the timestamp with the zero offset. In
-`OneWorksheetWithTwoSheets.opju` the child run of the description of `Book1` ends in front of the dates record - its
-length byte is `0xC0`, far above `MaxTLVLength` - so that window keeps no date.
+`OneWorksheetWithTwoSheets.opju`, the date-like child extends beyond the window-description boundary, so it remains
+in the opaque tail and no date is recovered for that window.
 
 **The remaining children are not interpreted:** the first child (`0x8F`..`0x95`, 12 or 15 bytes), the second
 (`84 05` or `81 05`), the one behind the application marker (`81 0C`) and the last one (`81 08`) are the same in nearly
 every description - `81 0C` holds the six 16 bit values `300, 70, 25600, 0, 600, 600` in 255 descriptions and
 `3000, 70, 25600, 0, 600, 600` in the two graph windows - so they carry the default layout rather than per window
-metadata. The long name and the comment of a window do **not** stand inside the description: their block begins at the
-first byte behind the description (see the section "Long name and comment of a window"), so `ParseWindowRecordToDOM` does
-not read them.
+metadata. The long name and comment of a window do **not** stand inside the description: their block begins at the
+first byte behind it (see "Long name and comment of a window") and is applied later by `ReadWindowArea`, not by
+`ParseWindowRecordToDOM`.
 
 **Parser:** `ParseWindowRecordToDOM` reads the kind of the window from its application marker and either creates the
 object of the window - an empty `Book` for a worksheet without columns, a `Graph` for a graph window - or refines the
-`Book` or `Matrix` that the datasets announced, setting its name, its creation and modification date and the description
-record it was built from. It throws an `InvalidDataException` if a description holds no application marker or holds it
-more than once, if the marker has a shape other than the three above, or if the dates record has a length other than the
-three above or holds a value that is not the Julian day number of a plausible date.
+`Book` or `Matrix` created from its datasets, setting its name, creation and modification dates, and description record.
+It throws an `InvalidDataException` if a description holds no application marker or holds it more than once, if the
+marker has a shape other than the three above, or if the dates record has an invalid shape or value.
 
 ---
 
 ## The designations of the columns of a sheet follow the page section of that sheet
 
 **Where:** the area of a worksheet window behind the description of one of its sheets (see the sections "The window
-section follows the data column section" and "Sheet name marker of a sheet without columns"). This is the region the
-older section "Column value type in the worksheet column designation region" describes from the point of view of the
-resynchronizing parser; here it is walked linearly.
+section follows the data column section" and "Sheet name marker of a sheet without columns"). The column value type
+section above describes the designation metadata; here the complete sheet area is read in its sequential structure.
 
-**Shape:** behind the name record of the sheet stands the page section of the worksheet, a block that is not decoded
-yet. It is closed by the fixed 29 byte sequence
+**Shape:** behind the name record of the sheet stands the page section of the worksheet. The parser skips this opaque
+settings block, which is closed by the fixed 29 byte sequence
 
 ```text
 FF AB 11 02 F7 01 0F 01 00 07 42 FF FF FF FF 0A 00 21 01 FF 01 00 2F 01 00 01 00 39 50
@@ -1325,9 +1169,9 @@ and one with three bytes - and the remaining 214 designations hold the name reco
 counts that occur range from 1 to 66000 in 18 distinct values.
 
 **The name record is found by its position, not by its tag.** It is the first child that is not a row count record, so
-it stands directly behind the header or directly behind the row count record. Its tag is one of `81`, `82`, `83`, `87`
-or `88`, and its payload is one byte holding the name of the column or two bytes holding the plot role in front of the
-name. In the corpus the two byte form occurs as `82 02` 261 times and as `87 02` 44 times, the one byte form as `83 01`
+it stands directly behind the header or directly behind the row count record. Its tag is one of `80`, `81`, `82`, `83`,
+`87` or `88`, and its payload is one byte holding the name of the column or two bytes holding the plot role in front of the
+name. The large TextNumeric fixture has `80 02 03 41` for column A with plot role X. In the earlier corpus the two byte form occurs as `82 02` 261 times and as `87 02` 44 times, the one byte form as `83 01`
 218 times, as `88 01` 170 times, as `81 02` once and as `81 01` once. The position decides, because tag and length alone
 cannot tell the two records apart: `81 01 27` is the row count 39, while `81 01 42` is the name `B`.
 
@@ -1339,7 +1183,7 @@ name record is `81 02 03 41` and `81 01 42`, i.e. a row count record and a name 
 
 **Parser:** `ReadColumnDesignation` reads a leading `81` child as the row count when its payload is one to four bytes
 long, and requires the name record at the next position. It throws an `InvalidDataException` if the record at that
-position holds none of the five tags or a payload length other than 1 or 2, or if the last payload byte is not a
+position holds none of the six tags or a payload length other than 1 or 2, or if the last payload byte is not a
 printable character. `ApplyColumnDesignations` uses a positive row count for the column's `EndRow`. The rule holds for all
 695 designations of the corpus without a single exception.
 
@@ -1424,8 +1268,8 @@ reference is an empty cell. `FF FF <row count varint> <kind>` introduces a group
 kind one contains string-reference runs. Both use the usual varint run control: even `c` repeats one stored reference
 `c / 2` times; odd `c` stores `c / 2 + 1` individual references. This is a count of **rows**, not unique pool strings.
 For example, the block at `0x72F` in `WksThreeGroups.opju` contains `05 01 07 00`: three literal references to
-`Hallo`, `Ola`, and a blank. A following repeated zero reference fills the remaining rows. Nonzero references are
-one-based **byte offsets**, not string ordinals.
+`Hallo`, `Ola`, and a blank. A following repeated zero reference fills the remaining rows. References are variable-length
+integers; nonzero references are one-based **byte offsets**, not string ordinals. Compact numeric marker `64` encodes zero.
 
 **Pool framing:** the length-prefixed run behind an envelope of tag `95` names itself `_MSER_STRINGS_PSET`
 (the actual bytes spell `MSER`, not `USER`). With offsets relative to the body behind its length byte:
@@ -1433,9 +1277,9 @@ one-based **byte offsets**, not string ordinals.
 | Offset | Meaning |
 | ------ | ------- |
 | `+0` | `01 23`, the 18 bytes `_MSER_STRINGS_PSET`, then `05 01` |
-| `+22` | 16-bit little-endian property length, equal to body length minus 25 |
-| `+24` | 32-bit little-endian decompressed byte count |
-| `+28` | Raw LZ4 block, ending before the final zero byte of the body |
+| `+22` | Variable-length property byte count, followed by a zero byte |
+| after the length and zero | 32-bit little-endian decompressed byte count |
+| after the decompressed byte count | Raw LZ4 block, ending before the final zero byte of the body |
 
 The decompressed block starts with `77 11 11 11 02 00 01 00 04 00 00 00`. Its word at `+12` remains uninterpreted.
 The 32-bit little-endian words at `+16` and `+20` give the UTF-8 string-region byte length and string count.
@@ -1447,8 +1291,39 @@ In `TwoWorksheets.opju`, the pool at `0x2D2` decompresses to 36 bytes containing
 Its column mixes a standalone string, the number 5.5, and a reference run containing the second string and blanks.
 The first column of `WksDifferentNumericColumns.opju` demonstrates a pool with just one string, `Text`.
 
+**Large-file observations:** The pool in `OneBookOneSheetOneColumn_60000RowsAt39997.opju` has `B2 82 08 00`
+at its property-length position: `B2 82 08` is the varint 131,378, followed by zero. The decoder uses this
+length and successfully decompresses the pool, which contains 33,000 strings. In the value block, the 39,997
+initial blank rows are followed by `00 00 64`, the first populated value, numeric zero. Standalone string references
+use variable-length integers: for example `01 00 80 01` references byte offset 128. Framing and decoding support
+variable-length references in standalone values and literal or repeated runs. The large-file test verifies all
+60,000 populated values and the preceding blanks end to end.
+
 **Parser:** framing and decoding now walk reference runs consistently, retain internal blanks, and trim only trailing
 blanks. `ReadStringPool` decompresses the pool and validates its lengths, header, string count, UTF-8, terminators,
 and referenced string starts. Raw value blocks and pool records remain unchanged and separate from decoded values.
 Dataset-section tests isolate this behavior from unrelated window-metadata failures; every `4.3683` fixture's dataset
 section is exercised, alongside explicit mixed-value and malformed-pool regressions.
+
+---
+
+## Differences observed in format 4.3380
+
+The 14 paired integration fixtures in `4.3380` and `4.3683` describe the same worksheet and matrix content. The
+following differences are observed in those files; they do not establish the boundaries of other format versions.
+
+- The preview TLV tag is `84` rather than `81`. The window description is followed by an `8F` marker and the
+  length-prefixed long-name/comment block; in `4.3683` a separate length-prefixed block precedes that text block.
+- At the end of worksheet and matrix sheet descriptions, `94 04 FF FF 01` lies inside the parent boundary and the
+  following `00` lies outside it, immediately before the name length and name. The usual newer name tag is absent.
+- The matrix coordinate prefix after `91 02 X1` (and similarly for `X2`, `Y1`, `Y2`) is `A6 01 28 90 00 80`,
+  rather than `A6 01 28 94 01 FF 92 00 80`. The subsequent value encoding is shared.
+- The results-log description ends in `A5` rather than `B5`. The project-tree folder marker starts with
+  `0A 02 07` rather than `0A 04 07`, and the file and subfolder counts follow the properties block without the
+  newer entries marker `04 A1 01 64 80 0A 02 75 62 0A`.
+- Some column designations use flag `02`, and `WksThreeGroups` uses dataset subtype `70` with base type `01` and
+  width `08` for double data; the decoded blocks contain the same values as their newer counterparts.
+
+The parser selects these layouts from the header version, preserves the split sheet prefix and window marker as raw
+records, and applies the same model and value assertions to each paired fixture. Marker-corruption tests verify that
+the older framing is not accepted when damaged.

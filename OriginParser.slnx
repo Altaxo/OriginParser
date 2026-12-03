@@ -1,6 +1,6 @@
 <Solution>
   <Folder Name="/Solution Items/">
-    <File Path="RecordParsing.md" />
+    <File Path="README.md" />
   </Folder>
   <Project Path="Core/AltaxoCore.csproj" />
   <Project Path="CoreTest/AltaxoCoreTest.csproj" />

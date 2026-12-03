@@ -1,0 +1,11 @@
+Content of the Origin file
+
+The content consist of one Worksheet 'Book1' named 'Ößberg', which is located in the folder 'Meßfolder'. Inside of 'Book1' is a sheet 'Äalesund'.
+The sheet contains one column named 'A', with 39 rows, ValueType: numeric, DeserializedDataType: Double, column width: 6.7, plotkind: 'X'.
+
+The first 41000 rows of column 'A' are empty.
+At row 41000, there starts a sequence that starts with 1 2 2 3 3 3 4 4 4 4 5 5 5 5 5 etc., i.e. for each number, the number is repeated a number of times.
+The last populated row is 106999, which contains a value of 363.
+
+Changes with respect to file OneBookOneSheetOneDoubleColumn.opuj:
+- added values in rows 41000..106999 with the content described above.
