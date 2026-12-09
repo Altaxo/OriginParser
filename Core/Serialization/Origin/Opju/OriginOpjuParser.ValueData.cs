@@ -366,9 +366,9 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <para>
     /// A run of rows is introduced by <c>ff ff</c>, its row count and its kind: 0 for numbers, 1 for string references.
     /// Both kinds use literal and repeated run controls. A standalone number starts with <c>00 00</c> followed by a
-    /// compact double; <c>01 00</c> introduces a single string reference. References are variable-length integers;
-    /// zero is a blank, and other references are one-based byte offsets into the decompressed string region of the pool.
-    /// The block is closed by <c>ce fa</c>.
+    /// compact double or <c>65</c> for a blank; <c>01 00</c> introduces a single string reference. References are
+    /// variable-length integers; zero is a blank, and other references are one-based byte offsets into the decompressed
+    /// string region of the pool. The block is closed by <c>ce fa</c>.
     /// </para>
     /// <para>
     /// The encoded capacity of the block covers the whole column, so the blank rows at its end are decoded as empty
@@ -430,7 +430,13 @@ namespace Altaxo.Serialization.Origin.Opju
         else if (data[position] == 0x00 && data[position + 1] == 0x00)
         {
           position += 2;
-          values.Add(new Variant(ReadSpanCompactDouble(data, ref position, blockOffset)));
+          if (data[position] == 0x65)
+          {
+            ++position;
+            values.Add(default);
+          }
+          else
+            values.Add(new Variant(ReadSpanCompactDouble(data, ref position, blockOffset)));
           ++rows;
         }
         else if (data[position] == 0x01 && data[position + 1] == 0x00)
@@ -507,7 +513,7 @@ namespace Altaxo.Serialization.Origin.Opju
       var body = pool.Span;
 
       if (body[0] != 0x01 || body[1] != 0x23 ||
-          !body.Slice(2, 18).SequenceEqual("_MSER_STRINGS_PSET"u8) || body[20] != 0x05 || body[21] != 0x01)
+          !body.Slice(2, StringPoolName.Length).SequenceEqual(StringPoolName) || body[20] != 0x05 || body[21] != 0x01)
         throw new InvalidDataException($"The string pool of the value block at offset {blockOffset:X} does not name itself _MSER_STRINGS_PSET.");
 
       // The property length is a varint followed by a zero byte, not a fixed-width word.
@@ -518,7 +524,7 @@ namespace Altaxo.Serialization.Origin.Opju
         throw new InvalidDataException($"The string pool of the value block at offset {blockOffset:X} has an invalid property length or terminator.");
 
       var decodedLength = BinaryPrimitives.ReadUInt32LittleEndian(body[propertyPosition..]);
-      var decoded = DecodeStringPoolLz4(body[(propertyPosition + 4)..^1], decodedLength, blockOffset);
+      var decoded = DecodeLz4(body[(propertyPosition + 4)..^1], decodedLength, $"string pool of the value block at offset {blockOffset:X}");
       if (decoded.Length < 28 || !decoded.AsSpan(0, 12).SequenceEqual(new byte[] { 0x77, 0x11, 0x11, 0x11, 2, 0, 1, 0, 4, 0, 0, 0 }))
         throw new InvalidDataException($"The decompressed string pool of the value block at offset {blockOffset:X} has an invalid header.");
 
@@ -554,12 +560,12 @@ namespace Altaxo.Serialization.Origin.Opju
       return strings;
     }
 
-    /// <summary>Decodes the raw LZ4 block inside a string pool, checking its announced output size.</summary>
-    static byte[] DecodeStringPoolLz4(ReadOnlySpan<byte> data, uint decodedLength, int blockOffset)
+    /// <summary>Decodes a raw LZ4 block, checking its announced output size.</summary>
+    static byte[] DecodeLz4(ReadOnlySpan<byte> data, uint decodedLength, string context)
     {
       // Every extension byte adds at most 255 output bytes, so this also bounds allocations from corrupt headers.
       if (decodedLength > int.MaxValue || decodedLength > 255L * data.Length)
-        throw new InvalidDataException($"The string pool of the value block at offset {blockOffset:X} announces an invalid decompressed length {decodedLength}.");
+        throw new InvalidDataException($"The {context} announces an invalid decompressed length {decodedLength}.");
 
       var decoded = new byte[(int)decodedLength];
       int position = 0;
@@ -567,9 +573,9 @@ namespace Altaxo.Serialization.Origin.Opju
       while (position < data.Length)
       {
         var token = data[position++];
-        var literalLength = ReadStringPoolLz4Length(data, ref position, token >> 4, blockOffset);
+        var literalLength = ReadLz4Length(data, ref position, token >> 4, context);
         if (literalLength > data.Length - position || literalLength > decoded.Length - output)
-          throw new InvalidDataException($"The LZ4 literals of the string pool of the value block at offset {blockOffset:X} exceed the block length.");
+          throw new InvalidDataException($"The LZ4 literals of the {context} exceed the block length.");
         data.Slice(position, literalLength).CopyTo(decoded.AsSpan(output));
         position += literalLength;
         output += literalLength;
@@ -577,12 +583,13 @@ namespace Altaxo.Serialization.Origin.Opju
           break;
 
         if (data.Length - position < 2)
-          throw new InvalidDataException($"The LZ4 match of the string pool of the value block at offset {blockOffset:X} has no offset.");
+          throw new InvalidDataException($"The LZ4 match of the {context} has no offset.");
         var distance = BinaryPrimitives.ReadUInt16LittleEndian(data[position..]);
         position += 2;
-        var matchLength = ReadStringPoolLz4Length(data, ref position, token & 0x0F, blockOffset) + 4;
-        if (distance == 0 || distance > output || matchLength > decoded.Length - output)
-          throw new InvalidDataException($"The LZ4 match of the string pool of the value block at offset {blockOffset:X} has an invalid offset or length.");
+        var matchLength = ReadLz4Length(data, ref position, token & 0x0F, context);
+        if (distance == 0 || distance > output || matchLength > decoded.Length - output - 4)
+          throw new InvalidDataException($"The LZ4 match of the {context} has an invalid offset or length.");
+        matchLength += 4;
 
         // LZ4 matches may overlap their source, so a bulk copy would not reproduce repeated patterns.
         for (int i = 0; i < matchLength; ++i)
@@ -593,21 +600,24 @@ namespace Altaxo.Serialization.Origin.Opju
       }
 
       if (output != decoded.Length)
-        throw new InvalidDataException($"The string pool of the value block at offset {blockOffset:X} decompresses to {output} bytes instead of {decoded.Length}.");
+        throw new InvalidDataException($"The {context} decompresses to {output} bytes instead of {decoded.Length}.");
       return decoded;
     }
 
     /// <summary>Reads a literal or match length, including the LZ4 extension bytes.</summary>
-    static int ReadStringPoolLz4Length(ReadOnlySpan<byte> data, ref int position, int length, int blockOffset)
+    static int ReadLz4Length(ReadOnlySpan<byte> data, ref int position, int length, string context)
     {
       if (length == 15)
       {
         byte extension;
         do
         {
-          RequireInsideBlock(data, position, blockOffset);
+          if (position >= data.Length)
+            throw new InvalidDataException($"An LZ4 length of the {context} is truncated.");
           extension = data[position++];
-          length = checked(length + extension);
+          if (length > int.MaxValue - extension)
+            throw new InvalidDataException($"An LZ4 length of the {context} is too large.");
+          length += extension;
         } while (extension == 255);
       }
       return length;

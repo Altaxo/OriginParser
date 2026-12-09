@@ -57,6 +57,33 @@ namespace Altaxo.Serialization.Origin.Opju
       }
     }
 
+    /// <summary>Checks extended text/numeric widths and worksheet descriptor flags from additional projects.</summary>
+    [Theory]
+    [InlineData(0x10, 0x10)]
+    [InlineData(0x30, 0x11)]
+    public void ExtendedTextNumericWidthAndWorksheetFlagsAreDecoded(byte flags, byte kind)
+    {
+      var original = ReadFixture("TwoWorksheets.opju");
+      var data = original.ToList();
+      Assert.Equal(new byte[] { 0x85, 0x02, 0x0A, 0x14, 0x96 }, data.Skip(0x104).Take(5));
+      data[0xE6]++;
+      data[0x105] = 3;
+      data[0x107] = 0;
+      data.Insert(0x108, flags);
+      data[0x109] = 0x95;
+      data[0x114] = 0xCB;
+      data[0x115] = kind;
+
+      var parser = ParseDatasetSection(data.ToArray());
+      var block = parser.Records.OfType<OriginOpjuParser.ValueBlockRecord>().First();
+      var column = Assert.Single(parser.Books, book => book.Name == "Book1").Sheets[0].Columns[0];
+      Assert.Equal(OriginOpjuParser.ValueBlockItemType.TextNumeric, block.Item.ItemType);
+      Assert.False(block.Item.IsUnsigned);
+      Assert.Equal("Book1_A", column.DatasetName);
+      Assert.Equal(ParseDatasetSection(original).Books[0].Sheets[0].Columns[0].Data.Select(value => value.AsDouble()),
+          column.Data.Select(value => value.AsDouble()));
+    }
+
     /// <summary>Verifies numeric matrix values are retained rather than treated as worksheet padding.</summary>
     [Fact]
     public void MatrixNumericValuesAreNotWorksheetPadding()
@@ -126,6 +153,24 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.Equal("4,4", columns[1].Data[0].AsString());
       Assert.Equal(5.5, columns[1].Data[1].AsDouble());
       Assert.Equal("6,6", columns[1].Data[2].AsString());
+    }
+
+    /// <summary>Standalone blank markers do not consume the next numeric or string row.</summary>
+    [Fact]
+    public void StandaloneTextNumericBlankIsDecodedAsOneEmptyCell()
+    {
+      byte[] data = [0x0A, 5, 5, 0, 0, 0x65, 0, 0, 0x1A, 0xF0, 0x3F, 1, 0, 0, 0, 0, 0x65, 0, 0, 0x1A, 0, 0x40, 0xCE, 0xFA];
+      var descriptor = new OriginOpjuParser.ValueBlockItemDescriptor(OriginOpjuParser.ValueBlockItemType.TextNumeric, 0x21, 0x61, 10, false);
+      var walk = typeof(OriginOpjuParser).GetMethod("WalkValueBlockItems", BindingFlags.Static | BindingFlags.NonPublic)!
+          .CreateDelegate<Func<byte[], int, uint, OriginOpjuParser.ValueBlockItemDescriptor, int, int>>();
+      Assert.Equal(data.Length, walk(data, 3, 5, descriptor, 0));
+      var values = DecodeTextNumericBlock(data, 5);
+      Assert.Equal(5, values.Count);
+      Assert.True(values[0].IsEmpty);
+      Assert.Equal(1.0, values[1].AsDouble());
+      Assert.True(values[2].IsEmpty);
+      Assert.True(values[3].IsEmpty);
+      Assert.Equal(2.0, values[4].AsDouble());
     }
 
     /// <summary>Verifies that string-reference runs can contain blank values.</summary>

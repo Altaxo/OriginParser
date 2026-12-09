@@ -1,0 +1,26 @@
+Content of the Origin file
+
+The content consist of one Worksheet 'Book1' inside of folder 'Folder1', with one sheet 'Sheet1'.
+The sheet contains eight columns named 'A', 'B', 'C', 'D', 'E', 'F', 'G', and 'H' with 39 rows, format: TextNumeric, column width: 6.7.
+
+The columns contain the following values
+
+| A | B | C | D | E | F | G | H |
+| - |- | - | - | - | - | - | - |
+| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| A | B | C | D | E | F | G | H |
+
+The SpreadColumnType of the columns is 'X' for all columns.
+
+Changes with respect to the reference file OneBookOneSheetEightColumns.opju:
+
+- Changed SpreadColumnType of column 'B' to 'X'
+- Changed SpreadColumnType of column 'C' to 'X'
+- Changed SpreadColumnType of column 'D' to 'X'
+- Changed SpreadColumnType of column 'E' to 'X'
+- Changed SpreadColumnType of column 'F' to 'X'
+- Changed SpreadColumnType of column 'G' to 'X'
+- Changed SpreadColumnType of column 'H' to 'X'
+
+
+

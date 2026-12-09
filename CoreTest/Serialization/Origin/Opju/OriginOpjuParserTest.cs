@@ -197,8 +197,8 @@ namespace Altaxo.Serialization.Origin.Opju
         Assert.All(window.Children, child => Assert.True(child.Offset >= window.Offset + 2 && child.NextOffset <= window.NextOffset));
 
         // The description ends with the closing record, including its final zero byte.
-        Assert.True(window.Payload.Span[^5] is 0x8B or 0x9B);
-        Assert.Equal(new byte[] { 0x04, 0xFF, 0x7F, 0x00 }, window.Payload.Span[^4..].ToArray());
+        Assert.True(window.Payload.Span[^6] is 0x8B or 0x9B);
+        Assert.Equal(new byte[] { 0x04, 0xFF, 0x7F, 0x00, 0x00 }, window.Payload.Span[^5..].ToArray());
       }
 
       var ordered = records.ToList();
@@ -749,15 +749,82 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.Equal("MBook1", matrix.Name);
       Assert.Single(matrix.Datasets);
       Assert.NotEqual(default, matrix.CreationDate);
+      Assert.True(matrix.ModificationDate >= matrix.CreationDate);
       Assert.Empty(parser.Graphs);
     }
 
 
 
 
+    /// <summary>Graph descriptions can name a graph template instead of ORIGIN.</summary>
+    [Theory]
+    [InlineData("Column")]
+    [InlineData("Line")]
+    public void GraphTemplateMarkersIdentifyGraphs(string template)
+    {
+      var graph = Assert.Single(ParseFixtureFile(@"SysVariations\NumberOfWindows\OneGraph.opju").OfType<OriginOpjuParser.WindowRecord>());
+      var children = graph.Children.Select(child => child is OriginOpjuParser.TLVRecord tlv && tlv.Tag == 0x81 && tlv.Text == "ORIGIN"
+          ? tlv with { Payload = System.Text.Encoding.ASCII.GetBytes(template) } : child).ToArray();
+      var parser = new OriginOpjuParser();
+      parser.ParseWindowRecordToDOM(graph with { Children = children });
+      Assert.Equal(graph.Name, Assert.Single(parser.Graphs).Name);
+      Assert.Empty(parser.Books);
+    }
+
+    /// <summary>A window-area block length can begin with a byte in the TLV tag range, including the sheet tag.</summary>
+    [Theory]
+    [InlineData(128)]
+    [InlineData(129)]
+    public void WorksheetWindowAcceptsLongLengthPrefixedBlock(int length)
+    {
+      var original = ReadFixtureBytes("OneWorksheet.opju");
+      var parser = new OriginOpjuParser();
+      var records = parser.ParseIntoRecords(original);
+      var window = Assert.Single(records.OfType<OriginOpjuParser.WindowRecord>());
+      var image = Assert.Single(records.OfType<OriginOpjuParser.PngRecord>());
+      var prefix = Assert.IsType<OriginOpjuParser.VariableLengthPrefixedRecord>(records.First(record => record.Offset == window.NextOffset));
+      var text = Assert.IsType<OriginOpjuParser.VariableLengthPrefixedRecord>(records.First(record => record.Offset == prefix.NextOffset));
+      var bytes = original.ToList();
+      byte[] block = [(byte)(0x80 | (length & 0x7F)), 0x01, .. new byte[length], 0x0A];
+      bytes.InsertRange(text.NextOffset, block);
+      var read = typeof(OriginOpjuParser).GetMethod("ReadWindowArea", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+          .CreateDelegate<Action<byte[], OriginOpjuParser.WindowRecord, int>>(parser);
+      read(bytes.ToArray(), window, image.Offset + block.Length);
+      Assert.Contains(parser.Records.OfType<OriginOpjuParser.VariableLengthPrefixedRecord>(), record =>
+          record.Offset == text.NextOffset && record.Payload.Span.SequenceEqual(block));
+      Assert.Equal("A", Assert.Single(parser.Books).Sheets[0].Columns[0].Name);
+    }
+
+    /// <summary>A nonempty variable block must include its closing byte.</summary>
+    [Fact]
+    public void VariableLengthBlockWithoutClosingByteIsRejected()
+    {
+      var error = Assert.Throws<InvalidDataException>(() => OriginOpjuParser.VariableLengthPrefixedRecord.Read([1, 0x42], 0));
+      Assert.Contains("not closed", error.Message);
+    }
+
+    /// <summary>A tagged row count and empty metadata marker can use tag 82.</summary>
+    [Fact]
+    public void WorksheetDesignationAcceptsAlternateCountAndMetadataTags()
+    {
+      var data = ReadFixtureBytes("OneWorksheet.opju");
+      Assert.Equal(new byte[] { 0x81, 0x01, 0x03, 0x82, 0x02, 0x03, 0x41 }, data[0x8DC..0x8E3]);
+      Assert.Equal(new byte[] { 0x84, 0x01, 0x08, 0x9A, 0x00 }, data[0x901..0x906]);
+      data[0x8DC] = 0x82;
+      data[0x8DF] = 0x81;
+      data[0x901] = 0x82;
+      var parser = new OriginOpjuParser();
+      parser.ParseIntoRecords(data);
+      var column = Assert.Single(parser.Books).Sheets[0].Columns[0];
+      Assert.Equal("A", column.Name);
+      Assert.Equal(3, column.EndRow);
+      Assert.Equal(SpreadColumnType.X, column.ColumnType);
+      Assert.Equal("Leitfähigkeit", column.LongName);
+    }
+
     /// <summary>
-    /// The application marker is the only place inside a window description that announces the kind of the window, so
-    /// a description without it leaves the kind undecided.
+    /// The application marker is the only place inside a window description that names the application that wrote the
+    /// project, so a description whose marker loses the sequence introducing the application name leaves the kind undecided.
     /// </summary>
     [Fact]
     public void WindowWithoutApplicationMarkerIsRejected()
@@ -765,32 +832,36 @@ namespace Altaxo.Serialization.Origin.Opju
       var data = ReadFixtureBytes("OneWorksheet.opju");
       var marker = FindApplicationMarker(data);
 
-      // The name of the application stands at the end of the payload of the marker.
-      data[marker.Offset + 2 + 7] = 0x58;
+      // The first byte of the sequence that introduces the name of the application.
+      data[marker.Offset + 2 + 4] = 0x58;
 
       var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
       Assert.Contains("application marker", ex.Message);
     }
 
     /// <summary>
-    /// The marker of a worksheet announces the kind of the window in the bytes in front of the application name, and
-    /// only the two byte pairs of the corpus are known for these bytes.
+    /// The marker of a worksheet announces the kind of the window in the bytes in front of the application name, but
+    /// external projects put other bytes there - for example the installation path of the application. An unknown prefix
+    /// therefore does not reject the window: its kind comes from what the data column section announced for its name.
     /// </summary>
     [Fact]
-    public void WindowWithUnknownApplicationMarkerShapeIsRejected()
+    public void WindowWithUnknownApplicationMarkerPrefixIsClassifiedByItsDatasets()
     {
       var data = ReadFixtureBytes("OneWorksheet.opju");
       var marker = FindApplicationMarker(data);
 
       data[marker.Offset + 2] = 0x00;
 
-      var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
-      Assert.Contains("unknown shape", ex.Message);
+      var parser = new OriginOpjuParser();
+      parser.ParseIntoRecords(data);
+      Assert.Equal("Book1", Assert.Single(parser.Books).Name);
+      Assert.Empty(parser.Matrices);
+      Assert.Empty(parser.Graphs);
     }
 
     /// <summary>
-    /// The dates of a window are two little-endian Julian day numbers, so a value that is no Julian day number of a
-    /// plausible date is reported instead of being turned into a meaningless timestamp.
+    /// The dates of a window are two little-endian Origin date values, so a value that is no date value of a plausible
+    /// date is reported instead of being turned into a meaningless timestamp.
     /// </summary>
     [Fact]
     public void WindowWithImplausibleDateIsRejected()
@@ -804,7 +875,7 @@ namespace Altaxo.Serialization.Origin.Opju
       data[dates.Offset + 2 + 7] = 0x00;
 
       var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
-      Assert.Contains("Julian day", ex.Message);
+      Assert.Contains("date value", ex.Message);
     }
 
     /// <summary>Returns the child record of a window description that names the application which wrote the project.</summary>

@@ -142,45 +142,60 @@ namespace Altaxo.Serialization.Origin.Opju
       ReadWindowDates(windowRecord, window);
     }
 
-    /// <summary>Returns the kind of window that the description describes, taken from its application marker.</summary>
+    /// <summary>Returns the kind of window that the description describes, taken from its marker.</summary>
     /// <remarks>
-    /// The marker of a worksheet and of a matrix names the application behind a seven byte prefix whose first four
-    /// bytes tell the two kinds apart; the marker of a graph holds the application name alone.
+    /// <para>
+    /// A worksheet and a matrix name the application that wrote the project; the four bytes in front of the marker
+    /// tell the two kinds apart. A graph has no such marker: it names the graph template the window was created from
+    /// instead, either as a plain name or behind the identifier of the template.
+    /// </para>
+    /// <para>
+    /// External projects use the spelling <c>Origin</c>, additional template names, and additional prefixes in front
+    /// of the marker - for example the installation path of the application. When the prefix does not name the kind,
+    /// the kind is taken from what the data column section announced: only a window whose name is the name of an
+    /// already known matrix is a matrix, every other window with an application marker holds the columns of a book.
+    /// </para>
     /// </remarks>
-    /// <exception cref="InvalidDataException">The marker is missing, occurs twice, or has an unknown shape.</exception>
-    static WindowKind ReadWindowKind(WindowRecord window)
+    /// <exception cref="InvalidDataException">The description holds the application marker more than once, or it
+    /// holds neither the application marker nor a graph template marker.</exception>
+    WindowKind ReadWindowKind(WindowRecord window)
     {
-      TLVRecord? marker = null;
+      TLVRecord? applicationMarker = null;
+      TLVRecord? templateMarker = null;
+
       foreach (var child in window.Children.OfType<TLVRecord>())
       {
-        if (!EndsWithApplicationName(child.Payload.Span))
-          continue;
+        if (IsApplicationMarker(child))
+        {
+          if (applicationMarker is not null)
+            throw new InvalidDataException($"The window description at offset {window.Offset:X} holds the application marker more than once.");
 
-        if (marker is not null)
-          throw new InvalidDataException($"The window description at offset {window.Offset:X} holds the application marker more than once.");
-
-        marker = child;
+          applicationMarker = child;
+        }
+        else if (templateMarker is null && IsGraphTemplateMarker(child))
+        {
+          templateMarker = child;
+        }
       }
 
-      if (marker is null)
-        throw new InvalidDataException($"The window description at offset {window.Offset:X} does not hold the application marker of the application that wrote the project.");
-
-      var payload = marker.Payload.Span;
-
-      if (marker.Tag == 0x83 && payload.Length == 0x0D && EndsWithApplicationName(payload))
+      if (applicationMarker is null)
       {
-        if (payload[..4].SequenceEqual(new byte[] { 0x05, 0x00, 0x04, 0x00 }))
-          return WindowKind.Worksheet;
+        if (templateMarker is null)
+          throw new InvalidDataException($"The window description at offset {window.Offset:X} does not hold the application marker of the application that wrote the project.");
 
-        if (payload[..4].SequenceEqual(new byte[] { 0x04, 0x00, 0x03, 0x00 }))
-          return WindowKind.Matrix;
-      }
-      else if (marker.Tag == 0x81 && payload.SequenceEqual(ApplicationName))
-      {
         return WindowKind.Graph;
       }
 
-      throw new InvalidDataException($"The application marker at offset {marker.Offset:X} of the window description at offset {window.Offset:X} has the unknown shape {marker.Tag:X2} {payload.Length:X2}.");
+      var payload = applicationMarker.Payload.Span;
+
+      if (payload[..4].SequenceEqual(WorksheetApplicationPrefix))
+        return WindowKind.Worksheet;
+
+      if (payload[..4].SequenceEqual(MatrixApplicationPrefix))
+        return _bookBuilders.ContainsKey(window.Name) && !_matricesByName.ContainsKey(window.Name)
+            ? WindowKind.Worksheet : WindowKind.Matrix;
+
+      return _matricesByName.ContainsKey(window.Name) ? WindowKind.Matrix : WindowKind.Worksheet;
     }
 
     /// <summary>Reads the creation date and - when the description carries one - the modification date of the window.</summary>
@@ -188,7 +203,10 @@ namespace Altaxo.Serialization.Origin.Opju
     /// The dates are the only timestamps of the window that stand inside its description. They are held by the child
     /// with tag <c>0x86</c>, which announces the creation date and, in 253 of the 257 descriptions, the modification
     /// date as well; the graphs of the corpus hold them in a child with tag <c>0x85</c> behind a one byte prefix. In
-    /// one description the run of child records ends in front of the dates record, so no date is recovered there.
+    /// two descriptions the child is written without its length byte; those children are framed by their known content
+    /// length already when the description is read, see <see cref="ParentRecord.ReadParts"/>.
+    /// Some worksheet and graph descriptions have an immediately following tag-85 settings payload of length 13,
+    /// not a second date; see <see cref="IsSettingsPayloadBehindDates"/>.
     /// </remarks>
     /// <exception cref="InvalidDataException">The description holds the dates more than once, or the dates record has
     /// a length that does not fit the described shapes.</exception>
@@ -198,6 +216,14 @@ namespace Altaxo.Serialization.Origin.Opju
       foreach (var child in window.Children.OfType<TLVRecord>())
       {
         if (child.Tag is not (0x86 or 0x85) || child.Payload.Length < 8)
+          continue;
+
+        // The extended marker of a graph template shares the tag of the dates of a graph.
+        if (IsGraphTemplateMarker(child))
+          continue;
+
+        // The settings payload that some worksheets and graphs store directly behind their timestamps shares the tag.
+        if (dates is not null && dates.NextOffset == child.Offset && IsSettingsPayloadBehindDates(child))
           continue;
 
         if (dates is not null)
@@ -213,39 +239,188 @@ namespace Altaxo.Serialization.Origin.Opju
       int offset;
       if (dates.Tag == 0x86 && (payload.Length == 8 || payload.Length == 0x10))
         offset = 0;
-      else if (dates.Tag == 0x85 && payload.Length == 0x11)
+      else if (dates.Tag == 0x85 && (payload.Length == 0x11 || payload.Length == 9))
         offset = 1;
       else
         throw new InvalidDataException($"The dates record at offset {dates.Offset:X} of the window description at offset {window.Offset:X} has the unexpected length {payload.Length:X2}.");
 
-      domWindow.CreationDate = ReadJulianDay(payload[offset..], dates);
+      domWindow.CreationDate = ReadOriginDate(payload[offset..], dates);
 
       if (payload.Length - offset >= 16)
-        domWindow.ModificationDate = ReadJulianDay(payload[(offset + 8)..], dates);
+        domWindow.ModificationDate = ReadOriginDate(payload[(offset + 8)..], dates);
     }
 
-    /// <summary>Converts the eight bytes of a little-endian Julian day number to a timestamp.</summary>
+    /// <summary>Determines whether a child is the settings payload observed directly behind a dates record.</summary>
     /// <remarks>
-    /// <c>2440587.5</c> is the Julian day number of the unix epoch. The stored value names no time zone, so the
-    /// timestamp is reported with the zero offset.
+    /// Every such payload is thirteen bytes long, opens with two identical little-endian values <c>0x0258</c> and
+    /// closes with <c>00 00</c> behind which stands either <c>11</c> or <c>FC</c>. The six bytes in between hold
+    /// three little-endian values that differ from window to window, so they name no date. All seventeen occurrences
+    /// of this shape in the corpus stand directly behind a dates record, and no dates record has this shape: a dates
+    /// record with tag <c>0x85</c> is always nine or seventeen bytes long.
     /// </remarks>
-    /// <exception cref="InvalidDataException">The value is not the Julian day number of a plausible date.</exception>
-    static DateTimeOffset ReadJulianDay(ReadOnlySpan<byte> payload, TLVRecord record)
+    static bool IsSettingsPayloadBehindDates(TLVRecord child)
+    {
+      var payload = child.Payload.Span;
+      return child.Tag == 0x85 && payload.Length == 13 &&
+             payload[0] == 0x58 && payload[1] == 0x02 && payload[2] == 0x58 && payload[3] == 0x02 &&
+             payload[10] == 0x00 && payload[11] == 0x00 && payload[12] is 0x11 or 0xFC;
+    }
+
+    /// <summary>Converts the eight bytes of a little-endian Origin date value to a timestamp.</summary>
+    /// <remarks>
+    /// <para>
+    /// An Origin date value counts the days since the unix epoch in the Julian numbering that Origin uses for the
+    /// values of date columns as well: <c>2440587</c> is the value of the unix epoch and an integer value names
+    /// midnight, i.e. the value is half a day below the astronomical Julian day number. The fraction of the day is
+    /// therefore the time of day, so not only whole minutes but the seconds and their fractions are stored too. The
+    /// <c>CreationDate</c> fixtures show this: the window <c>Book1</c> of <c>OneBookOneSheetTwoColumns.opju</c> holds
+    /// <c>2461381.7298495369</c>, which names 17:30:59, while the application shows 17:30 for it. Most window dates are
+    /// stored to the whole second, and a double of this magnitude determines a value only to about ten microseconds, so
+    /// the sub-second digits within that noise are not meaningful and are not rounded away. A fraction far above that
+    /// noise is stored on purpose: the creation date of <c>OneWorksheetWithTwoSheets.opju</c> ends in .635 of a second.
+    /// </para>
+    /// <para>
+    /// The value names no time zone: it is the calendar time as the application displays it, i.e. the local time of
+    /// the machine that wrote the project. The timestamp is therefore reported with the zero offset, which keeps the
+    /// displayed calendar time intact.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="InvalidDataException">The value is not the date value of a plausible date.</exception>
+    static DateTimeOffset ReadOriginDate(ReadOnlySpan<byte> payload, TLVRecord record)
     {
       var days = BinaryPrimitives.ReadDoubleLittleEndian(payload);
 
-      if (!double.IsFinite(days) || days < 2400000 || days > 2600000)
-        throw new InvalidDataException($"The record at offset {record.Offset:X} holds {days}, which is not the Julian day number of a plausible date.");
+      if (!IsPlausibleOriginDate(days))
+        throw new InvalidDataException($"The record at offset {record.Offset:X} holds {days}, which is not the date value of a plausible date.");
 
-      return new DateTimeOffset(DateTime.UnixEpoch + TimeSpan.FromDays(days - 2440587.5), TimeSpan.Zero);
+      return new DateTimeOffset(DateTime.UnixEpoch + TimeSpan.FromDays(days - 2440587), TimeSpan.Zero);
     }
 
-    /// <summary>Tells whether the payload of a child record ends with the name of the application that wrote the project.</summary>
-    static bool EndsWithApplicationName(ReadOnlySpan<byte> payload) =>
-        payload.Length >= ApplicationName.Length && payload[^ApplicationName.Length..].SequenceEqual(ApplicationName);
+    /// <summary>Tells whether a value is the Origin date value of a plausible date.</summary>
+    /// <param name="days">The candidate value.</param>
+    /// <returns><see langword="true"/> when the value names a date between 1858 and 2406.</returns>
+    /// <remarks>The range covers every date a project can name: the oldest creation date of the corpus stands far
+    /// above its lower bound, while values outside the range are the noise of bytes that name no date at all.</remarks>
+    static bool IsPlausibleOriginDate(double days) => double.IsFinite(days) && days >= 2400000 && days <= 2600000;
 
-    /// <summary>The name of the application that wrote every project of the fixture corpus.</summary>
-    static ReadOnlySpan<byte> ApplicationName => new byte[] { 0x4F, 0x52, 0x49, 0x47, 0x49, 0x4E };
+    /// <summary>Tells whether the bytes hold one or two plausible little-endian Origin date values.</summary>
+    /// <param name="data">The complete project bytes.</param>
+    /// <param name="offset">The offset of the first value.</param>
+    /// <param name="length">The number of bytes to examine, which has to be a multiple of eight.</param>
+    /// <returns><see langword="true"/> when every value of the run is the value of a plausible date.</returns>
+    static bool HoldsPlausibleOriginDates(byte[] data, int offset, int length)
+    {
+      if (length < 8 || length % 8 != 0)
+        return false;
+
+      for (int i = 0; i < length; i += 8)
+        if (!IsPlausibleOriginDate(BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(offset + i, 8))))
+          return false;
+
+      return true;
+    }
+
+    /// <summary>Tells whether the child names the application that wrote the project.</summary>
+    /// <remarks>
+    /// The marker is the three byte sequence <c>02 11 11</c> behind a short prefix, followed by the name of the
+    /// application or - in projects of other writers - by the installation path of the application. The four bytes
+    /// that begin the payload of the marker tell a worksheet from a matrix, see <see cref="WorksheetApplicationPrefix"/>.
+    /// </remarks>
+    static bool IsApplicationMarker(TLVRecord record)
+    {
+      if (record.Tag is not (0x82 or 0x83))
+        return false;
+
+      var payload = record.Payload.Span;
+      for (int i = 4; i <= 7 && i + ApplicationMarker.Length < payload.Length; ++i)
+      {
+        if (payload.Slice(i, ApplicationMarker.Length).SequenceEqual(ApplicationMarker))
+          return true;
+      }
+
+      return false;
+    }
+
+    /// <summary>Recognizes the graph template markers observed in window descriptions.</summary>
+    /// <remarks>
+    /// <para>
+    /// The plain form of the marker is only the name of the template, sometimes followed by the settings of the
+    /// template. The settings are separated from the name by a zero byte, and the name has no fixed length: the corpus
+    /// holds names of four, eight and nine characters. This form is only used by the children with tag <c>0x80</c>
+    /// and <c>0x81</c>; behind any other tag a short printable payload names something else, so it is not classified.
+    /// </para>
+    /// <para>
+    /// The extended form holds the name behind the two byte marker <c>17 17</c> or <c>17 00</c>, and occurs behind the
+    /// tags <c>0x80</c>, <c>0x82</c> and <c>0x85</c>. The identifier of the template is repeated in another child of
+    /// the description, and the settings of the template can stand behind the name or - in one observed description -
+    /// in front of it.
+    /// </para>
+    /// </remarks>
+    static bool IsGraphTemplateMarker(TLVRecord record)
+    {
+      if (record.Tag is not (0x80 or 0x81 or 0x82 or 0x84 or 0x85))
+        return false;
+
+      var payload = record.Payload.Span;
+      if (record.Tag is 0x80 or 0x81 && (IsTemplateName(payload) || IsNameClosedBySettings(payload)))
+        return true;
+
+      for (int i = 2; i + 4 <= payload.Length; ++i)
+      {
+        if (payload[i] != 0x17 || (payload[i + 1] != 0x17 && payload[i + 1] != 0x00))
+          continue;
+
+        var name = payload[(i + 2)..];
+        int end = 0;
+        while (end < name.Length && IsTemplateNameByte(name[end]))
+          ++end;
+
+        // The name either ends the payload or is closed by a zero byte, behind which the settings stand.
+        if (end >= 2 && (end == name.Length || name[end] == 0))
+          return true;
+      }
+
+      return false;
+    }
+
+    /// <summary>Tells whether the payload is the name of a template followed by a zero byte and the settings.</summary>
+    static bool IsNameClosedBySettings(ReadOnlySpan<byte> payload)
+    {
+      int end = 0;
+      while (end < payload.Length && IsTemplateNameByte(payload[end]))
+        ++end;
+
+      return end >= 2 && end + 1 < payload.Length && payload[end] == 0;
+    }
+
+    /// <summary>Tells whether the payload is only the name of a graph template or of the application.</summary>
+    static bool IsTemplateName(ReadOnlySpan<byte> payload)
+    {
+      if (payload.Length < 2)
+        return false;
+
+      for (int i = 0; i < payload.Length; ++i)
+        if (!IsTemplateNameByte(payload[i]))
+          return false;
+
+      return true;
+    }
+
+    /// <summary>Tells whether the byte is a character used in the observed template names.</summary>
+    static bool IsTemplateNameByte(byte b) =>
+        b is >= (byte)'A' and <= (byte)'Z' or >= (byte)'a' and <= (byte)'z' or >= (byte)'0' and <= (byte)'9' or (byte)'_' or (byte)'-';
+
+    /// <summary>The sequence that introduces the name of the application in the application marker.</summary>
+    static ReadOnlySpan<byte> ApplicationMarker => [0x02, 0x11, 0x11];
+
+    /// <summary>The four bytes in front of the application marker of a worksheet.</summary>
+    static ReadOnlySpan<byte> WorksheetApplicationPrefix => [0x05, 0x00, 0x04, 0x00];
+
+    /// <summary>The four bytes in front of the application marker of a matrix.</summary>
+    static ReadOnlySpan<byte> MatrixApplicationPrefix => [0x04, 0x00, 0x03, 0x00];
+
+    /// <summary>The uppercase application name observed in the fixture corpus.</summary>
+    static ReadOnlySpan<byte> ApplicationName => "ORIGIN"u8;
 
     /// <summary>The kind of window that a window description describes.</summary>
     enum WindowKind
@@ -267,8 +442,9 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <remarks>
     /// <para>
     /// Whether a dataset holds a worksheet column or the cells of a matrix sheet is announced by the record behind
-    /// the dataset name: it is <c>0x10</c> for a worksheet column and <c>0x50</c> or <c>0x51</c> for a matrix, and
-    /// every one of the 607 datasets of the fixture corpus carries one of these three values.
+    /// the dataset name: <c>C8/CA/CB/E8 10</c> and <c>CA/CB 11</c> describe worksheet columns. The known matrix
+    /// descriptors have a second byte of <c>50</c> or <c>51</c>, but <c>C8/C9 50</c> can also occur on worksheet columns
+    /// whose names follow the worksheet naming convention.
     /// </para>
     /// <para>
     /// The window and the sheet a dataset belongs to come from its name: a worksheet dataset is named <c>Book1_A</c>
@@ -285,6 +461,12 @@ namespace Altaxo.Serialization.Origin.Opju
     public void ParseDataSetToDOM(ParentRecord declaringRecord, ValueBlockRecord valueBlockRecord, ReadOnlyMemory<byte> stringPool)
     {
       var description = ReadDatasetDescription(declaringRecord);
+
+      // The values of a plot dataset stay in the record list, but they do not extend the columns of the sheet: the
+      // sheet description counts only the columns that are designated in the window of the book.
+      if (description.IsPlotDataset)
+        return;
+
       var column = CreateSpreadColumn(description, declaringRecord, valueBlockRecord, stringPool);
 
       if (description.IsMatrix)
@@ -328,10 +510,11 @@ namespace Altaxo.Serialization.Origin.Opju
       var blockToDecode = description.IsMatrix
           ? valueBlockRecord with { Item = valueBlockRecord.Item with { PopulatedExtent = -1 } }
           : valueBlockRecord;
-      var column = new SpreadColumn(description.DatasetName, description.WidthRecord.Payload.Span[0], [declaringRecord],
+      var column = new SpreadColumn(description.DatasetName, description.ElementWidth, [declaringRecord],
           valueBlockRecord, valueBlockRecord.Offset, valueBlockRecord.ItemCount, valueBlockRecord.Payload)
       {
         Name = description.ColumnName,
+        LegacyDisplayName = description.LegacyDisplayName,
         NumRows = (int)valueBlockRecord.ItemCount,
         DeserializedDataType = MapDeserializedDataType(valueBlockRecord.Item.ItemType)
       };
@@ -386,69 +569,52 @@ namespace Altaxo.Serialization.Origin.Opju
     /// carry the name of the dataset, and the record behind the name announces the kind of the dataset.
     /// </para>
     /// <para>
-    /// Which tags the marker and the name record carry follows the length of the width payload: the one byte width is
+    /// Which tags the marker and the name record carry follows the length of the width: the one byte width is
     /// followed by the marker <c>91</c> or the name <c>97</c>, the two byte width by <c>90</c> or <c>96</c>, and the
-    /// three byte width - which announces an unsigned element type - by <c>8F</c> or <c>95</c>. Where a marker stands,
-    /// the name record always has the tag <c>82</c>. The rule holds for all 607 datasets of the fixture corpus.
+    /// three byte width by <c>8F</c> or <c>95</c>. Where a marker stands, the name record has the tag <c>82</c>, or
+    /// <c>81</c> in the projects that pack several properties of a column into one record. Three-byte widths also
+    /// occur for text/numeric columns and do not always indicate an unsigned type.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidDataException">The child records do not describe a dataset.</exception>
     static DatasetDescription ReadDatasetDescription(ParentRecord parent)
     {
-      var children = parent.Children;
-
-      // The tag 0x85 is used for other values too, so the payload has to hold a plausible element width: the bytes
-      // of the float 1.0 form the record 85 02 F0 3F, which is no width at all.
-      var widthIndex = -1;
-      for (int i = 0; i < children.Count; ++i)
-      {
-        if (children[i] is TLVRecord child && child.Tag == 0x85 && IsPlausibleElementWidth(child.Payload.Span))
-        {
-          widthIndex = i;
-          break;
-        }
-      }
-
-      if (widthIndex < 0)
+      var records = FindDatasetRecords(parent.Children);
+      if (records is null)
         throw new InvalidDataException($"The parent record at offset {parent.Offset:X} does not hold the element width record of a dataset.");
 
-      var width = (TLVRecord)children[widthIndex];
-      var position = widthIndex + 1;
+      var width = records.WidthRecord;
+      var nameMarker = records.NameMarkerRecord;
+      var nameRecord = records.NameRecord;
 
-      TLVRecord? nameMarker = null;
-      var expectedMarkerTag = width.Payload.Length == 1 ? (byte)0x91 : width.Payload.Length == 2 ? (byte)0x90 : (byte)0x8F;
-      if (position < children.Count && children[position] is TLVRecord markerCandidate && markerCandidate.Tag == expectedMarkerTag && markerCandidate.Payload.Length == 1)
-      {
-        nameMarker = markerCandidate;
-        ++position;
-      }
+      var datasetName = ReadDatasetName(nameRecord, out bool hasLegacySharpS);
+      if (records.NameTail is not null)
+        datasetName += records.NameTail;
 
-      if (position >= children.Count || children[position] is not TLVRecord nameRecord)
-        throw new InvalidDataException($"The dataset name record of the dataset at offset {parent.Offset:X} is missing.");
-
-      var expectedNameTag = nameMarker is not null ? (byte)0x82 : width.Payload.Length == 1 ? (byte)0x97 : width.Payload.Length == 2 ? (byte)0x96 : (byte)0x95;
-      if (nameRecord.Tag != expectedNameTag)
-        throw new InvalidDataException($"The dataset name record at offset {nameRecord.Offset:X} has the tag {nameRecord.Tag:X2} instead of the expected {expectedNameTag:X2}.");
-
-      var datasetName = ReadDatasetName(nameRecord);
-
-      ++position;
-      if (position >= children.Count || children[position] is not TLVRecord descriptor)
+      var descriptor = records.DescriptorRecord;
+      if (descriptor is null)
         throw new InvalidDataException($"The dataset descriptor record of the dataset {datasetName} at offset {parent.Offset:X} is missing.");
 
-      // The descriptor is two or four bytes wide. Its first byte is one of 0xC8, 0xCA and 0xE8, and its second byte
-      // announces the kind of the dataset: 0x10 for a worksheet column, 0x50 or 0x51 for the cells of a matrix sheet.
+      // The first byte of the descriptor announces the class of the dataset and the second its kind; further bytes
+      // behind the kind are not interpreted. The formula fixtures use 11 in place of 10, and CB 11 is observed on
+      // worksheet columns too. The class takes many values - the corpus holds C8, C9, CA, CB, DB, E6, E7, E8, CE
+      // and F3 - so it is not restricted; only the kind is validated.
       var descriptorPayload = descriptor.Payload.Span;
-      if ((descriptorPayload.Length != 2 && descriptorPayload.Length != 4) || descriptorPayload[0] is not (0xC8 or 0xCA or 0xE8))
+      if (descriptorPayload.Length < 2)
         throw new InvalidDataException($"The dataset descriptor record at offset {descriptor.Offset:X} does not have the shape of a dataset descriptor.");
 
       bool isMatrix;
-      if (descriptorPayload[1] == 0x10)
+      if (descriptorPayload[1] is 0x10 or 0x11)
         isMatrix = false;
-      else if (descriptorPayload[1] is 0x50 or 0x51)
+      else if (descriptorPayload[0] != 0xCB && descriptorPayload[1] is 0x50 or 0x51)
         isMatrix = true;
       else
         throw new InvalidDataException($"The dataset descriptor record at offset {descriptor.Offset:X} announces the unknown dataset kind {descriptorPayload[1]:X2}.");
+
+      // The legacy 50 kind is shared by matrix datasets and worksheet columns with a book_column name.
+      if (descriptorPayload[0] is 0xC8 or 0xC9 && descriptorPayload[1] == 0x50 &&
+          TryReadWorksheetDatasetName(datasetName, out _, out _, out _))
+        isMatrix = false;
 
       string windowName;
       string columnName;
@@ -458,36 +624,248 @@ namespace Altaxo.Serialization.Origin.Opju
         ReadMatrixDatasetName(datasetName, out windowName, out sheetNumber);
         columnName = string.Empty;
       }
-      else
+      else if (!TryReadWorksheetDatasetName(datasetName, out windowName, out columnName, out sheetNumber))
       {
-        ReadWorksheetDatasetName(datasetName, out windowName, out columnName, out sheetNumber);
+        throw new InvalidDataException($"The worksheet dataset name {datasetName} does not follow the pattern book_column or book_column@sheet.");
       }
 
-      return new DatasetDescription(width, nameMarker, nameRecord, descriptor, datasetName, isMatrix, windowName, columnName, sheetNumber);
+      return new DatasetDescription(width, nameMarker, nameRecord, descriptor, records.WidthBytes[0], datasetName, isMatrix, windowName, columnName, sheetNumber)
+      {
+        LegacyDisplayName = hasLegacySharpS && columnName.Length > 1 && columnName[^1] == '\u00DF' ? columnName[..^1] : null,
+        // The column part of the name of a plot dataset carries the suffix behind a dot, e.g. Book1_I.Y2 for the
+        // second y plot of the column Book1_I. The ten datasets of that form in the corpus all describe a plot of a
+        // column that the same book holds, and the description of the sheet counts the columns without that suffix.
+        IsPlotDataset = !isMatrix && columnName.Contains('.', StringComparison.Ordinal),
+      };
     }
 
-    /// <summary>Tells whether the payload of a record with tag 0x85 announces a plausible element width.</summary>
+    /// <summary>Locates the records that describe a dataset among the children of its parent record.</summary>
+    /// <param name="children">The children of the parent record that stands in front of the value block envelope.</param>
+    /// <returns>The records of the description, or <see langword="null"/> when the children hold no name record
+    /// announced by its tag.</returns>
     /// <remarks>
-    /// The one byte form is the width itself, the two byte form is the width of a text numeric column, and the three
-    /// byte form is the width of an unsigned type followed by the bytes <c>00 08</c>.
+    /// <para>
+    /// The name record is the anchor of the run, because its tag announces the number of width bytes: <c>97</c>,
+    /// <c>96</c> and <c>95</c> stand for a one, two or three byte width. Where a marker record stands in front of the
+    /// name, the name carries the tag <c>82</c> - or, in projects that write the properties of a column packed
+    /// together, <c>81</c> - and the marker - <c>91</c>, <c>90</c>, <c>8F</c> or <c>92</c>, with one or two bytes of
+    /// payload - carries the announcement instead.
+    /// </para>
+    /// <para>
+    /// The width record is the child in front of the name record, or in front of the marker. Its tag is not fixed and
+    /// its payload is not limited to the width: the fixture corpus uses <c>0x85</c> and keeps the width alone in the
+    /// record, while other projects use <c>0x80</c>, <c>0x81</c> or <c>0x83</c> and pack further properties into the
+    /// same record, so the width occupies the announced number of bytes at the end of the payload. Recognizing the
+    /// record by its tag and a plausible width instead is not possible there, because the very same tags carry other
+    /// one byte properties as well.
+    /// </para>
+    /// <para>
+    /// A width record of at most three bytes holds nothing but the width and the display properties behind it, so its
+    /// whole payload announces the width; the corpus has the two byte form <c>0A 14</c> behind a one byte
+    /// announcement. Longer records pack other properties in front of the width, so the announced count selects the
+    /// trailing bytes of those records.
+    /// </para>
+    /// <para>
+    /// Only when no run follows that framing, a name record of the tags <c>91</c>, <c>90</c>, <c>8F</c> or <c>92</c> is
+    /// accepted as well: such a record is too long to be a marker, and it is a name only when it holds nothing but
+    /// text and a dataset descriptor follows it. The width record of that form keeps the width in front of its
+    /// further properties.
+    /// </para>
     /// </remarks>
-    static bool IsPlausibleElementWidth(ReadOnlySpan<byte> payload) =>
-        payload.Length == 1 && payload[0] is 1 or 2 or 4 or 8 or 0x0A or 0x10 or 0x32 ||
-        payload.Length == 2 && payload[0] is 0x08 or 0x0A && payload[1] is 0x14 or 0x16 ||
-        payload.Length == 3 && payload[0] is 1 or 2 or 4 && payload[1] == 0 && payload[2] == 8;
+    static DatasetRecords? FindDatasetRecords(IReadOnlyList<IRecord> children) =>
+        FindDatasetRecords(children, false) ?? FindDatasetRecords(children, true);
 
-    /// <summary>Decodes the name of a dataset from the payload of its name record.</summary>
-    static string ReadDatasetName(TLVRecord nameRecord)
+    /// <summary>Locates the records that describe a dataset, optionally accepting the relaxed name form.</summary>
+    /// <param name="children">The children of the parent record that stands in front of the value block envelope.</param>
+    /// <param name="markerTaggedName">Whether a name record that carries the tag of a name marker is accepted.</param>
+    static DatasetRecords? FindDatasetRecords(IReadOnlyList<IRecord> children, bool markerTaggedName)
     {
-      string name;
-      try
+      for (int i = 1; i < children.Count; ++i)
       {
-        name = new UTF8Encoding(false, true).GetString(nameRecord.Payload.Span);
+        if (children[i] is not TLVRecord nameRecord)
+          continue;
+
+        int widthLength = nameRecord.Tag switch { 0x97 => 1, 0x96 => 2, 0x95 => 3, _ => 0 };
+        bool widthIsLeading = false;
+        TLVRecord? marker = null;
+
+        if (nameRecord.Tag is 0x82 or 0x81)
+        {
+          // The announcement of such a name record stands in the marker record in front of it. Only a short record
+          // can be that marker, which keeps the dataset descriptor - often tagged 8F - out.
+          if (children[i - 1] is not TLVRecord markerCandidate || markerCandidate.Payload.Length is < 1 or > 2)
+            continue;
+
+          widthLength = markerCandidate.Tag switch { 0x91 => 1, 0x90 => 2, 0x8F => 3, 0x92 => 1, _ => 0 };
+          if (widthLength == 0)
+            continue;
+
+          // The tag 0x81 is not reserved for name records, so a run introduced by it is only accepted when the rest
+          // of the run really describes a dataset: an unbroken text name and a dataset descriptor behind it.
+          if (nameRecord.Tag == 0x81 &&
+              (!IsDatasetNameRecord(nameRecord) || !HasDatasetDescriptorShape(children, i)))
+            continue;
+
+          marker = markerCandidate;
+        }
+        else if (markerTaggedName && nameRecord.Tag is 0x91 or 0x90 or 0x8F or 0x92 && nameRecord.Payload.Length > 2)
+        {
+          // Some projects write the dataset name into a record of the very tag that introduces a name marker
+          // elsewhere. Such a record is a name only when it is too long to be a marker, holds nothing but text, and
+          // is followed by a dataset descriptor. Its width record keeps the width in front of its further
+          // properties, as the record 85 07 08 14 00 B6 10 A8 BE in front of the name Book1_I.Y2 shows: the width 08
+          // and the display properties 14 stand at the front, a value follows behind them.
+          if (!IsDatasetNameRecord(nameRecord) || !HasDatasetDescriptorShape(children, i))
+            continue;
+
+          widthLength = 1;
+          widthIsLeading = true;
+        }
+        else if (widthLength == 0)
+        {
+          continue;
+        }
+
+        int widthIndex = marker is null ? i - 1 : i - 2;
+        if (widthIndex < 0 || children[widthIndex] is not TLVRecord widthRecord)
+          continue;
+
+        if (widthRecord.Payload.Length is >= 1 and <= 3)
+          widthLength = widthRecord.Payload.Length;
+        else if (widthRecord.Payload.Length < widthLength)
+          continue;
+
+        var descriptorIndex = DescriptorIndexBehindName(children, i);
+        var descriptor = descriptorIndex >= 0 ? children[descriptorIndex] as TLVRecord : null;
+        var nameTail = descriptorIndex == i + 2 ? NameTailText(children[i + 1] as UnknownRegionRecord) : null;
+        int damagedTail = DamagedNameTail(nameRecord);
+        if (descriptor is not null && damagedTail >= 0 && !IsDatasetDescriptorShape(descriptor))
+          descriptor = null;
+        if (descriptor is null && damagedTail >= 0)
+          descriptor = RecoverDescriptorRecord(nameRecord, damagedTail);
+
+        return new DatasetRecords(widthRecord, marker, nameRecord, descriptor, widthLength, widthIndex)
+        {
+          WidthIsLeading = widthIsLeading,
+          NameTail = nameTail,
+        };
       }
-      catch (DecoderFallbackException exception)
+
+      return null;
+    }
+
+    /// <summary>Reports whether the record can hold the name of a dataset: either nothing but text, or the text and
+    /// the bytes of a descriptor a damaged project merged into the record.</summary>
+    static bool IsDatasetNameRecord(TLVRecord nameRecord) => IsUnbrokenText(nameRecord) || DamagedNameTail(nameRecord) >= 0;
+
+    /// <summary>Gets the offset of the zero byte that separates a damaged name record from the bytes of the dataset
+    /// descriptor it swallowed, or -1 when the record holds nothing but the name.</summary>
+    /// <remarks>
+    /// The two projects of the corpus that hold the dataset <c>DatenQuerbie_Bemerkungen</c> write a name record
+    /// <c>DatenQuerbie_Bemerkungen 00 C8 10</c> where the 24 byte name and - in a record of their own, as every other
+    /// dataset of the same project shows - the descriptor <c>C8 10 ...</c> belong. The record of the descriptor is
+    /// gone, and the bytes of its payload stand behind a zero byte inside the name record: one project lost the last
+    /// two bytes of that payload, the other kept all four. Since the projects are not cut - see
+    /// <see cref="VerifyAnnouncedFileSize"/> - those bytes are taken as the descriptor of the dataset.
+    /// </remarks>
+    static int DamagedNameTail(TLVRecord nameRecord)
+    {
+      var payload = nameRecord.Payload.Span;
+      int nul = payload.IndexOf((byte)0);
+      int tailLength = payload.Length - nul - 1;
+      if (nul <= 0 || tailLength is < 2 or > 4 || payload[nul + 2] is not (0x10 or 0x11 or 0x50 or 0x51) ||
+          payload[nul + 1] == 0)
+        return -1;
+
+      foreach (var value in payload[..nul])
+        if (value < 0x20 || value == 0x7F)
+          return -1;
+
+      return nul;
+    }
+
+    /// <summary>Frames the bytes a damaged name record swallowed as the dataset descriptor of the dataset.</summary>
+    static TLVRecord RecoverDescriptorRecord(TLVRecord nameRecord, int nul)
+    {
+      var payload = nameRecord.Payload;
+      return new TLVRecord
       {
-        throw new InvalidDataException($"The dataset name record at offset {nameRecord.Offset:X} does not hold valid UTF-8 text.", exception);
-      }
+        Offset = nameRecord.Offset + 2 + nul + 1,
+        Tag = payload.Span[nul + 1],
+        Payload = payload.Slice(nul + 1)
+      };
+    }
+
+    /// <summary>Gets the index of the dataset descriptor that belongs to the name record, or -1 when the children
+    /// hold none.</summary>
+    /// <remarks>A record whose tag the parser does not frame is kept as an unknown region, and the corpus has such a
+    /// record - the name <c>_A</c> of the dataset <c>A250</c>, written as <c>C0 35 02 5F 41</c> - between the name
+    /// record and the descriptor.</remarks>
+    static int DescriptorIndexBehindName(IReadOnlyList<IRecord> children, int nameIndex)
+    {
+      if (nameIndex + 1 >= children.Count)
+        return -1;
+
+      if (children[nameIndex + 1] is TLVRecord)
+        return nameIndex + 1;
+
+      return nameIndex + 2 < children.Count && children[nameIndex + 2] is TLVRecord ? nameIndex + 2 : -1;
+    }
+
+    /// <summary>Reports whether the record behind the name record has the two byte shape every dataset descriptor
+    /// starts with.</summary>
+    static bool HasDatasetDescriptorShape(IReadOnlyList<IRecord> children, int nameIndex) =>
+        DescriptorIndexBehindName(children, nameIndex) is var index && index >= 0 &&
+        IsDatasetDescriptorShape(children[index] as TLVRecord);
+
+    /// <summary>Reads the text a record of a two byte tag carries behind its length byte, or <see langword="null"/>
+    /// when the record holds no such text.</summary>
+    /// <remarks>The corpus splits the name of a dataset between the name record and a record of the tags <c>C0</c>
+    /// and <c>C1</c>: <c>95 04 A250</c> followed by <c>C0 35 02 5F 41</c> names the column <c>A</c> of the book
+    /// <c>A250</c>, just as the neighbouring datasets written as one name record name the columns of the books
+    /// <c>A250556</c> and <c>A250557</c>.</remarks>
+    static string? NameTailText(UnknownRegionRecord? record)
+    {
+      if (record is null)
+        return null;
+
+      var payload = record.Payload.Span;
+      if (payload.Length < 4 || payload[0] is not >= 0xC0 and <= 0xC3 || payload.Length != 3 + payload[2])
+        return null;
+
+      var text = payload[3..];
+      foreach (var value in text)
+        if (value < 0x20 || value == 0x7F)
+          return null;
+
+      return LegacyShortNameEncoding.GetString(text);
+    }
+
+    /// <summary>Reports whether the payload of a record holds no control byte and is therefore a plausible name.</summary>
+    static bool IsUnbrokenText(TLVRecord record)
+    {
+      foreach (var value in record.Payload.Span)
+        if (value < 0x20 || value == 0x7F)
+          return false;
+
+      return true;
+    }
+
+    /// <summary>Reports whether a record has the two byte shape every dataset descriptor starts with.</summary>
+    static bool IsDatasetDescriptorShape(TLVRecord? record) =>
+      record is not null && record.Payload.Length >= 2 && record.Payload.Span[1] is 0x10 or 0x11 or 0x50 or 0x51;
+
+    /// <summary>Decodes the name of a dataset, which Origin writes one byte per character.</summary>
+    /// <remarks>The name is not UTF-8: it holds the characters of the code page of the machine that wrote the
+    /// project, so the byte <c>DF</c> is the sharp s of a German name.</remarks>
+    static string ReadDatasetName(TLVRecord nameRecord, out bool hasLegacySharpS)
+    {
+      var payload = nameRecord.Payload.Span;
+      if (DamagedNameTail(nameRecord) is var nul && nul >= 0)
+        payload = payload[..nul];
+
+      hasLegacySharpS = payload.Contains((byte)0xDF);
+      var name = LegacyShortNameEncoding.GetString(payload);
 
       if (name.Length == 0)
         throw new InvalidDataException($"The dataset name record at offset {nameRecord.Offset:X} is empty.");
@@ -504,8 +882,9 @@ namespace Altaxo.Serialization.Origin.Opju
     /// The book name is the part in front of the only underscore of the name, the column name is the part behind it,
     /// and the sheet number is the number behind the at sign; it is 1 when the name holds no at sign.
     /// </remarks>
-    static void ReadWorksheetDatasetName(string datasetName, out string bookName, out string columnName, out int sheetNumber)
+    static bool TryReadWorksheetDatasetName(string datasetName, out string bookName, out string columnName, out int sheetNumber)
     {
+      bookName = columnName = string.Empty;
       int separator = datasetName.IndexOf('_');
       int suffix = separator < 0 ? -1 : datasetName.IndexOf('@', separator + 1);
       int columnEnd = suffix < 0 ? datasetName.Length : suffix;
@@ -514,10 +893,11 @@ namespace Altaxo.Serialization.Origin.Opju
       if (separator <= 0 || separator != datasetName.LastIndexOf('_') || separator == datasetName.Length - 1 ||
           datasetName.AsSpan(0, separator).Contains('@') || columnEnd == separator + 1 ||
           suffix >= 0 && (!int.TryParse(datasetName.AsSpan(suffix + 1), NumberStyles.None, CultureInfo.InvariantCulture, out sheetNumber) || sheetNumber < 1))
-        throw new InvalidDataException($"The worksheet dataset name {datasetName} does not follow the pattern book_column or book_column@sheet.");
+        return false;
 
       bookName = datasetName[..separator];
       columnName = datasetName[(separator + 1)..columnEnd];
+      return true;
     }
 
     /// <summary>Splits the name of a matrix dataset into its matrix and sheet number parts.</summary>
@@ -542,13 +922,54 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <param name="NameMarkerRecord">The record between the width record and the name record, or <see langword="null"/> when the name follows the width record directly.</param>
     /// <param name="NameRecord">The record that holds the name of the dataset.</param>
     /// <param name="DescriptorRecord">The record behind the name record that announces the kind of the dataset.</param>
+    /// <param name="ElementWidth">The number of bytes an element of the value block occupies.</param>
     /// <param name="DatasetName">The name of the dataset as it is stored in the file.</param>
     /// <param name="IsMatrix">Whether the dataset holds the cells of a matrix sheet instead of the values of a worksheet column.</param>
     /// <param name="WindowName">The name of the book or matrix the dataset belongs to.</param>
     /// <param name="ColumnName">The name of the column of a worksheet dataset; empty for a matrix dataset.</param>
     /// <param name="SheetNumber">The one-based number of the sheet the dataset belongs to.</param>
     private sealed record DatasetDescription(TLVRecord WidthRecord, TLVRecord? NameMarkerRecord, TLVRecord NameRecord,
-        TLVRecord DescriptorRecord, string DatasetName, bool IsMatrix, string WindowName, string ColumnName, int SheetNumber);
+        TLVRecord DescriptorRecord, byte ElementWidth, string DatasetName, bool IsMatrix, string WindowName, string ColumnName, int SheetNumber)
+    {
+      public string? LegacyDisplayName { get; init; }
+
+      /// <summary>Tells whether the dataset holds the values of a plot of a column instead of the values of a column
+      /// of a sheet. Such a dataset is named after its column with a suffix behind a dot, e.g. <c>Book1_I.Y2</c>, and
+      /// the description of the sheet does not count it among its columns.</summary>
+      public bool IsPlotDataset { get; init; }
+    }
+
+    /// <summary>
+    /// The records that describe a dataset, located among the children of the parent record in front of its value block.
+    /// </summary>
+    /// <param name="WidthRecord">The record that announces the element width; the width itself is the last
+    /// <see cref="WidthLength"/> bytes of its payload.</param>
+    /// <param name="NameMarkerRecord">The record between the width record and the name record, or <see langword="null"/>
+    /// when the name follows the width record directly.</param>
+    /// <param name="NameRecord">The record that holds the name of the dataset and announces the width length by its tag.</param>
+    /// <param name="DescriptorRecord">The record behind the name record that announces the kind of the dataset, or
+    /// <see langword="null"/> when the children hold none.</param>
+    /// <param name="WidthLength">The number of bytes the element width occupies, as announced by the tags of the name
+    /// and marker records.</param>
+    /// <param name="WidthIndex">The position of the width record among the children, which is where the type header and
+    /// the populated-extent marker stand in front of.</param>
+    private sealed record DatasetRecords(TLVRecord WidthRecord, TLVRecord? NameMarkerRecord, TLVRecord NameRecord,
+        TLVRecord? DescriptorRecord, int WidthLength, int WidthIndex)
+    {
+      /// <summary>Gets the bytes that announce the element width: the last <see cref="WidthLength"/> bytes of the
+      /// payload of the width record, or the first ones when <see cref="WidthIsLeading"/> is set.</summary>
+      public ReadOnlySpan<byte> WidthBytes => WidthIsLeading
+        ? WidthRecord.Payload.Span[..WidthLength]
+        : WidthRecord.Payload.Span.Slice(WidthRecord.Payload.Length - WidthLength, WidthLength);
+
+        /// <summary>Tells whether the width stands in front of the further properties of the width record instead of
+        /// behind them.</summary>
+        public bool WidthIsLeading { get; init; }
+
+        /// <summary>Gets the text that continues the name of <see cref="NameRecord"/>, or <see langword="null"/> when
+        /// the name is complete within that record.</summary>
+        public string? NameTail { get; init; }
+      }
 
     /// <summary>Holds a book while its datasets are read, because a sheet record is immutable and is therefore replaced
     /// whenever a column is added to it.</summary>
@@ -705,6 +1126,9 @@ namespace Altaxo.Serialization.Origin.Opju
     /// </remarks>
     public class SpreadColumn : Altaxo.Serialization.Origin.SpreadColumn
     {
+      /// <summary>Gets the recovered formula expression, or null when no formula was recovered.</summary>
+      public string? Formula => Command;
+
       /// <summary>Initializes a new instance of <see cref="SpreadColumn"/> with every member unresolved.</summary>
       /// <param name="name">Name of the column; empty while the column has no resolved dataset name.</param>
       /// <param name="index">Index of the column within its sheet.</param>
@@ -739,6 +1163,9 @@ namespace Altaxo.Serialization.Origin.Opju
         CandidateData = candidateData;
       }
 
+
+      /// <summary>Gets the candidate worksheet short name when the dataset has a legacy trailing sharp s.</summary>
+      internal string? LegacyDisplayName { get; init; }
 
       // The members below keep the raw, partly unproven view of the dataset so that a later pass, or a later
       // investigation, can re-examine the bytes the value block was decoded from.

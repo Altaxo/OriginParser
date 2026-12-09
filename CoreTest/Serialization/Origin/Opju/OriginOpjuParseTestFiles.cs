@@ -374,6 +374,10 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.Equal("Book1", book.Name);
       Assert.Equal(2, book.Sheets.Count);
 
+      // The dates child of this description is written without its length byte, so it is framed by its known length.
+      Assert.InRange((book.CreationDate - new DateTimeOffset(2024, 11, 8, 12, 11, 49, TimeSpan.Zero)).Duration(), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+      Assert.InRange((book.ModificationDate - new DateTimeOffset(2024, 11, 8, 12, 13, 37, TimeSpan.Zero)).Duration(), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+
       var spreadSheet = book.Sheets[0];
       Assert.Equal(2, spreadSheet.Columns.Count);
       Assert.Equal("Sheet1", spreadSheet.Name);

@@ -102,7 +102,7 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
       Assert.Equal(new[] { ItemType.Int32, ItemType.Double, ItemType.Double }, blocks.Select(b => b.Item.ItemType));
       Assert.All(blocks, b => Assert.Equal(0x18, records.OfType<OriginOpjuParser.TLVRecord>().First(r => r.NextOffset == b.Offset).Payload.Length));
 
-      // The final column's empty record and three-byte spacer precede the fixed data-column terminator.
+      // The final column's four empty trailer records precede the fixed data-column terminator.
       // Behind the terminator the window section starts, so more unknown regions may follow.
       var terminator = records.OfType<OriginOpjuParser.UnknownRegionRecord>()
           .First(r => r.Payload.Span.SequenceEqual(new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00 }));
@@ -125,19 +125,29 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
       Assert.True(book.ModificationDate >= book.CreationDate);
     }
 
-    /// <summary>Verifies that a nonzero spacer after a value block is rejected.</summary>
+    /// <summary>
+    /// The run behind a value block holds a fixed number of variable-length-prefixed records instead of a single record
+    /// and a zero spacer, so every one of them has to be framed correctly: turning one of the empty records of the run
+    /// into a record that announces bytes makes the parser look for its closing line feed and reject the file.
+    /// </summary>
     [Fact]
-    public void NonzeroValueBlockSpacerIsRejected()
+    public void CorruptedValueBlockTrailerRecordIsRejected()
     {
       var data = ReadFixtureBytes(@"SysVariations\ValueType\OneBookOneSheetThreeDoubleColumns_Numeric_Binary_Numeric.opju");
       var records = ParseBytes(data);
       var block = records.OfType<OriginOpjuParser.ValueBlockRecord>().First(candidate =>
           records.OfType<OriginOpjuParser.TLVRecord>().Any(envelope => envelope.NextOffset == candidate.Offset && envelope.Tag == 0x8B));
-      var run = records.OfType<OriginOpjuParser.VariableLengthPrefixedRecord>().Single(record => record.Offset == block.NextOffset);
-      data[run.NextOffset + 1] = 0x01;
+
+      var trailer = records.OfType<OriginOpjuParser.VariableLengthPrefixedRecord>()
+          .Where(record => record.Offset >= block.NextOffset).Take(4).ToList();
+      Assert.Equal(4, trailer.Count);
+      Assert.Equal(block.NextOffset, trailer[0].Offset);
+      Assert.All(trailer, record => Assert.Equal(1, record.Payload.Length));
+
+      data[trailer[2].Offset] = 0x01;
 
       var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
-      Assert.Contains("spacer after the variable-length-prefixed record", ex.Message);
+      Assert.Contains("variable run length record", ex.Message);
     }
 
 
@@ -201,28 +211,32 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
       Assert.Equal(0x2222222222222222L, BitConverter.ToInt64(envelope.Payload.ToArray(), 8));
       Assert.Equal(envelope.NextOffset, block.Offset);
 
-      // The length-prefixed record and its three-byte spacer are separate records.
-      var run = Assert.IsType<OriginOpjuParser.VariableLengthPrefixedRecord>(records.First(r => r.Offset == block.NextOffset));
-      Assert.Equal(new byte[] { 0x02, 0x01, 0x00, 0x0A }, run.Payload.ToArray());
-      var spacer = Assert.IsType<OriginOpjuParser.UnknownRegionRecord>(records.First(r => r.Offset == run.NextOffset));
-      Assert.Equal(new byte[] { 0x00, 0x00, 0x00 }, spacer.Payload.ToArray());
-    }
+        // The four length-prefixed records behind the block are separate records; only the first one holds anything.
+        var trailer = records.OfType<OriginOpjuParser.VariableLengthPrefixedRecord>()
+            .Where(record => record.Offset >= block.NextOffset).Take(4).ToList();
+        Assert.Equal(4, trailer.Count);
+        Assert.Equal(block.NextOffset, trailer[0].Offset);
+        Assert.Equal(new byte[] { 0x02, 0x01, 0x00, 0x0A }, trailer[0].Payload.ToArray());
+        Assert.All(trailer.Skip(1), record => Assert.Equal(new byte[] { 0x00 }, record.Payload.ToArray()));
+      }
 
-    /// <summary>Checks that supported value-block envelopes are followed by the expected length record and spacer.</summary>
+    /// <summary>Checks that a supported value-block envelope is followed by the expected run of four length records.</summary>
     [Theory]
     [InlineData(@"SysVariations\DeserializedDataType\OneBookOneSheetThreeNumericColumns_Int32_Double_Double.opju", (byte)0x9B)]
     [InlineData(@"SysVariations\ValueType\OneBookOneSheetThreeDoubleColumns_Numeric_TextNumeric_Numeric.opju", (byte)0x9D)]
     [InlineData(@"SysVariations\ValueType\OneBookOneSheetThreeDoubleColumns_Numeric_Binary_Numeric.opju", (byte)0x8B)]
     [InlineData(@"SysVariations\TextNumericContent\OneBookOneSheetOneColumn_FourStrings.opju", (byte)0x95)]
-    public void ValueBlockIsFollowedByLengthPrefixedRecordAndThreeByteSpacer(string file, byte envelopeTag)
+    public void ValueBlockIsFollowedByFourLengthPrefixedRecords(string file, byte envelopeTag)
     {
       var records = ParseFixtureFile(file);
       var block = records.OfType<OriginOpjuParser.ValueBlockRecord>()
           .First(candidate => records.OfType<OriginOpjuParser.TLVRecord>().Any(envelope => envelope.NextOffset == candidate.Offset && envelope.Tag == envelopeTag));
-      var run = Assert.IsType<OriginOpjuParser.VariableLengthPrefixedRecord>(records.First(r => r.Offset == block.NextOffset));
-      var spacer = Assert.IsType<OriginOpjuParser.UnknownRegionRecord>(records.First(r => r.Offset == run.NextOffset));
+      var trailer = records.OfType<OriginOpjuParser.VariableLengthPrefixedRecord>()
+          .Where(record => record.Offset >= block.NextOffset).Take(4).ToList();
 
-      Assert.Equal(new byte[] { 0x00, 0x00, 0x00 }, spacer.Payload.ToArray());
+      Assert.Equal(4, trailer.Count);
+      Assert.Equal(block.NextOffset, trailer[0].Offset);
+      var run = trailer[0];
       if (envelopeTag == 0x9B)
         Assert.Equal(new byte[] { 0x02, 0x01, 0x00, 0x0A }, run.Payload.ToArray());
       else if (envelopeTag is 0x9D or 0x8B)
@@ -232,6 +246,9 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
         Assert.True(run.Payload.Length > 2);
         Assert.Equal((byte)0x0A, run.Payload.Span[^1]);
       }
+
+      // The three records behind the first one are empty in every fixture the corpus shows.
+      Assert.All(trailer.Skip(1), record => Assert.Equal(new byte[] { 0x00 }, record.Payload.ToArray()));
     }
 
     /// <summary>
@@ -357,14 +374,138 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
         Assert.All(window.Children, child => Assert.True(child.Offset >= window.Offset + 2 && child.NextOffset <= window.NextOffset));
 
         // The description ends with the closing record, including its final zero byte.
-        Assert.True(window.Payload.Span[^5] is 0x8B or 0x9B);
-        Assert.Equal(new byte[] { 0x04, 0xFF, 0x7F, 0x00 }, window.Payload.Span[^4..].ToArray());
+        Assert.True(window.Payload.Span[^6] is 0x8B or 0x9B);
+        Assert.Equal(new byte[] { 0x04, 0xFF, 0x7F, 0x00, 0x00 }, window.Payload.Span[^5..].ToArray());
       }
 
       var ordered = records.ToList();
       var indexOfFirstWindow = ordered.IndexOf(windows[0]);
       Assert.True(indexOfFirstWindow > 0);
       Assert.True(ordered[indexOfFirstWindow - 1].NextOffset <= windows[0].Offset);
+    }
+
+    /// <summary>Formula datasets retain their calculated values and the raw expression in the worksheet area.</summary>
+    [Theory]
+    [InlineData("FormulaInA", "B*B*(B-4)")]
+    [InlineData("FormulaInB", "(A-3)*15+A/2")]
+    public void FormulaColumnsPreserveValuesAndRawExpression(string variant, string expression)
+    {
+      var parser = ParseFixture($@"SysVariations\ColumnFormula\OneBookOneSheetTwoColumns_{variant}.opju");
+      var book = Assert.Single(parser.Books);
+      Assert.Equal("Book1", book.Name);
+      var sheet = Assert.Single(book.Sheets);
+      Assert.Equal("Sheet1", sheet.Name);
+      Assert.Equal(new[] { "A", "B" }, sheet.Columns.Select(column => column.Name));
+      Assert.All(sheet.Columns, column => Assert.Equal(ValueType.TextNumeric, column.ValueType));
+
+      var expectedA = variant == "FormulaInA" ? new[] { 147.0, 72, 25, 0, -9, -8, -3 } : new[] { 1.0, 2, 3, 4, 5, 6, 7 };
+      var expectedB = variant == "FormulaInB" ? new[] { -29.5, -14, 1.5, 17, 32.5, 48, 63.5 } : new[] { 7.0, 6, 5, 4, 3, 2, 1 };
+      Assert.Equal(expectedA, sheet.Columns[0].Data.Take(7).Select(value => value.AsDouble()));
+      Assert.Equal(expectedB, sheet.Columns[1].Data.Take(7).Select(value => value.AsDouble()));
+      var encodedExpression = System.Text.Encoding.ASCII.GetBytes(expression);
+      Assert.Contains(parser.Records, record => record.Payload.Span.IndexOf(encodedExpression) >= 0);
+    }
+
+    [Theory]
+    [InlineData("length", "invalid length")]
+    [InlineData("terminator", "not terminated")]
+    [InlineData("encoding", "not valid UTF-8")]
+    [InlineData("name", "was not found")]
+    public void MalformedFormulaEntryIsRejected(string corruption, string expectedMessage)
+    {
+      var data = ReadFixtureBytes(@"SysVariations\ColumnFormula\OneBookOneSheetTwoColumns_FormulaInA.opju");
+      int expression = data.AsSpan().IndexOf("B*B*(B-4)"u8);
+      Assert.True(expression > 8);
+      switch (corruption)
+      {
+        case "length": data[expression - 1] = 0x7f; break;
+        case "terminator": data[expression + 10] = 1; break;
+        case "encoding": data[expression] = 0xff; break;
+        case "name": data[expression - 8] = (byte)'B'; break;
+      }
+      var error = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+      Assert.Contains(expectedMessage, error.Message);
+    }
+
+    [Fact]
+    public void FormulaEntryDecodesUtf8()
+    {
+      var data = ReadFixtureBytes(@"SysVariations\ColumnFormula\OneBookOneSheetTwoColumns_FormulaInA.opju");
+      int expression = data.AsSpan().IndexOf("B*B*(B-4)"u8);
+      Assert.True(expression >= 0);
+      data[expression] = 0xc2;
+      data[expression + 1] = 0xb5;
+      using var stream = new MemoryStream(data);
+      var parser = new OriginOpjuParser(stream);
+      Assert.Equal("\u00b5B*(B-4)", Assert.Single(Assert.Single(parser.Books).Sheets).Columns[0].Formula);
+    }
+
+    /// <summary>Sparkline themes are bounded and preserved while worksheet values and designations remain readable.</summary>
+    [Theory]
+    [InlineData("SparklinesRow", false)]
+    [InlineData("SparklinesInA", true)]
+    [InlineData("SparklinesInB", true)]
+    [InlineData("SparklinesInAB", true)]
+    public void SparklineSheetsPreserveValuesAndRawTheme(string variant, bool hasTheme)
+    {
+      var parser = ParseFixture($@"SysVariations\SparkLines\OneBookOneSheetTwoColumns_{variant}.opju");
+      var sheet = Assert.Single(Assert.Single(parser.Books).Sheets);
+      Assert.Equal("Sheet1", sheet.Name);
+      Assert.Equal(new[] { "A", "B" }, sheet.Columns.Select(column => column.Name));
+      Assert.Equal(new[] { 1.0, 2, 3, 4, 5, 6, 7 }, sheet.Columns[0].Data.Take(7).Select(value => value.AsDouble()));
+      Assert.Equal(new[] { 7.0, 6, 5, 4, 3, 2, 1 }, sheet.Columns[1].Data.Take(7).Select(value => value.AsDouble()));
+      Assert.Equal(new[] { SpreadColumnType.X, SpreadColumnType.Y }, sheet.Columns.Select(column => column.ColumnType));
+
+      var sheetName = Assert.Single(parser.Records.OfType<OriginOpjuParser.SheetNameRecord>());
+      var themes = parser.Records.OfType<OriginOpjuParser.VariableLengthPrefixedRecord>()
+          .Where(record => record.Payload.Span.IndexOf("XFTHEME_SPARKLINES"u8) >= 0).ToArray();
+      if (hasTheme)
+      {
+        var theme = Assert.Single(themes);
+        Assert.Equal(sheetName.NextOffset, theme.Offset);
+        Assert.Equal(0x0A, theme.Payload.Span[^1]);
+        var original = ReadFixtureBytes($@"SysVariations\SparkLines\OneBookOneSheetTwoColumns_{variant}.opju");
+        Assert.Equal(original[theme.Offset..theme.NextOffset], theme.Payload.ToArray());
+        Assert.True(theme.NextOffset < Assert.Single(parser.Records.OfType<OriginOpjuParser.PngRecord>()).Offset);
+      }
+      else
+        Assert.Empty(themes);
+    }
+
+    /// <summary>A theme cannot extend across the preview image, even if its claimed terminator is present.</summary>
+    [Fact]
+    public void SparklineThemeWithInvalidLengthIsRejected()
+    {
+      const string file = @"SysVariations\SparkLines\OneBookOneSheetTwoColumns_SparklinesInA.opju";
+      var data = ReadFixtureBytes(file);
+      var parser = ParseFixture(file);
+      var theme = Assert.Single(parser.Records.OfType<OriginOpjuParser.VariableLengthPrefixedRecord>(),
+          record => record.Payload.Span.IndexOf("XFTHEME_SPARKLINES"u8) >= 0);
+      var image = Assert.Single(parser.Records.OfType<OriginOpjuParser.PngRecord>());
+      Assert.Equal(2, theme.NumberOfLengthBytes);
+      // The PNG signature itself contains 0A, so this claimed terminator does not corrupt the image.
+      var terminator = image.Offset + 5;
+      Assert.Equal(0x0A, data[terminator]);
+      var length = terminator - theme.Offset - 2;
+      Assert.InRange(length, 128, 16383);
+      data[theme.Offset] = (byte)(0x80 | (length & 0x7f));
+      data[theme.Offset + 1] = (byte)(length >> 7);
+      var error = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+      Assert.Contains("reaches beyond the window area", error.Message);
+    }
+
+    /// <summary>A sparkline theme with a damaged closing byte is rejected rather than skipped.</summary>
+    [Fact]
+    public void SparklineThemeWithInvalidTerminatorIsRejected()
+    {
+      const string file = @"SysVariations\SparkLines\OneBookOneSheetTwoColumns_SparklinesInA.opju";
+      var data = ReadFixtureBytes(file);
+      var parser = ParseFixture(file);
+      var theme = Assert.Single(parser.Records.OfType<OriginOpjuParser.VariableLengthPrefixedRecord>(),
+          record => record.Payload.Span.IndexOf("XFTHEME_SPARKLINES"u8) >= 0);
+      data[theme.NextOffset - 1] = 0;
+      var error = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+      Assert.Contains("not closed by 0A", error.Message);
     }
 
     /// <summary>

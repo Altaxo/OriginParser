@@ -1,0 +1,27 @@
+Content of the Origin file
+
+The content consist of one Worksheet 'Book1' with no LongName, which is located in the folder 'Folder1'. Inside of 'Book1' is a sheet 'Sheet1'.
+The sheet contains two columns named 'A' and 'B' with 39 rows.
+The ValueType of column 'A' is TextNumeric, column with: 6.7, SpreadColumnType: X
+The ValueType of column 'B' is TextNumeric, column with: 6,7, SpreadColumnType: Y
+
+There is only content in the first 7 rows:
+| Row | A | B | 
+|  -  | - | - | 
+|  0  | 1 | 7 | 
+|  1  | 2 | 6 | 
+|  2  | 3 | 5 | 
+|  3  | 4 | 4 | 
+|  4  | 5 | 3 | 
+|  5  | 6 | 2 | 
+|  6  | 7 | 1 | 
+
+No Longname is set for either of the columns.
+No Unit is set for either of the columns.
+No Comment is set for either of the columns.
+No Formula is set for either of the columns.
+The Sparkline cell for each column is visible now, and for column B the sparkline graphics is shown.
+
+Changes with respect to the reference file OneBookOneSheetTwoColumns.opju:
+- the cells for the sparkline graphics have been made visible (but are still empty)
+- for column B, the sparkline graphics is shown

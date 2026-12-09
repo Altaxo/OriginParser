@@ -1,0 +1,13 @@
+Content of the Origin file
+
+The content consist of one Worksheet 'Book1' inside of folder 'Folder1', with one sheet 'Sheet1'.
+The sheet contains two columns named 'A', and 'B' with 39 rows, format: TextNumeric, column width: 6.7.
+The SpreadColumnType of 'A' is 'X', for 'B' it is 'Y'.
+
+The columns contain no values.
+
+The creation date of Book1 is 2026-12-07 17:30 UTC+1, and the modification data is also 2026-12-07 17:30 UTC+1. The part with second and millisecond in unknown both for creation date and modificiation date.
+
+
+This is the reference file.
+
