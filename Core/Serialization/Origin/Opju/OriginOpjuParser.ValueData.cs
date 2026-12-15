@@ -89,7 +89,7 @@ namespace Altaxo.Serialization.Origin.Opju
           DecodeIntegerItems(data, ref position, itemCount, descriptor, values, blockOffset);
           break;
         case ValueBlockItemType.TextNumeric:
-          DecodeTextNumericItems(data, ref position, itemCount, stringPool, values, blockOffset);
+          DecodeTextNumericItems(data, ref position, itemCount, stringPool, record.HasStringPool, values, blockOffset);
           break;
         case ValueBlockItemType.Complex:
           throw new InvalidOperationException("Complex value blocks must be decoded with their imaginary components.");
@@ -360,6 +360,7 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <param name="position">On input the offset of the first item, on output the offset behind the block.</param>
     /// <param name="itemCount">The number of items stored in the value block.</param>
     /// <param name="stringPool">The string pool that stands behind the value block, or empty when the block has none.</param>
+    /// <param name="hasStringPool">Whether the column has a string pool, as the framing of the block established it.</param>
     /// <param name="values">The decoded values.</param>
     /// <param name="blockOffset">The offset of the introducing 0x0A byte, used for the diagnostics only.</param>
     /// <remarks>
@@ -371,14 +372,20 @@ namespace Altaxo.Serialization.Origin.Opju
     /// string region of the pool. The block is closed by <c>ce fa</c>.
     /// </para>
     /// <para>
+    /// A column without a string pool cannot reference a string, so its string items are written into the block: a
+    /// length byte below 0x80 and the UTF-8 bytes, the length 0 being the blank. These are the columns whose strings
+    /// are cell references, announced by the <c>_Storage_Cell_Ref_Data_</c> property set behind the value block.
+    /// </para>
+    /// <para>
     /// The encoded capacity of the block covers the whole column, so the blank rows at its end are decoded as empty
     /// cells.
     /// </para>
     /// </remarks>
-    static void DecodeTextNumericItems(ReadOnlySpan<byte> data, ref int position, uint itemCount, ReadOnlyMemory<byte> stringPool, List<Variant> values, int blockOffset)
+    static void DecodeTextNumericItems(ReadOnlySpan<byte> data, ref int position, uint itemCount, ReadOnlyMemory<byte> stringPool, bool hasStringPool, List<Variant> values, int blockOffset)
     {
       // A row that holds a string stores only a reference into the string pool behind the value block. The rows are
-      // remembered and resolved once the pool is read.
+      // remembered and resolved once the pool is read. A column without such a pool writes the string into the
+      // block itself, exactly like a text column does.
       var references = new List<(int Row, uint Reference)>();
 
       for (var rows = 0u; rows < itemCount;)
@@ -409,13 +416,32 @@ namespace Altaxo.Serialization.Origin.Opju
             {
               var referenceCount = ReadSpanRunControl(data, ref position, count, referenceRows, blockOffset, out var isLiteralRun);
               uint reference = 0;
+              var inlineString = default(Variant);
               for (uint j = 0; j < referenceCount; ++j)
               {
-                if ((isLiteralRun || j == 0) && !TryReadSpanVariableInteger(data, ref position, out reference))
-                  throw new InvalidDataException($"The string references of the value block at offset {blockOffset:X} contain an invalid variable-length integer.");
-                if (reference != 0)
-                  references.Add((values.Count, reference));
-                values.Add(default);
+                if (isLiteralRun || j == 0)
+                {
+                  if (hasStringPool)
+                  {
+                    if (!TryReadSpanVariableInteger(data, ref position, out reference))
+                      throw new InvalidDataException($"The string references of the value block at offset {blockOffset:X} contain an invalid variable-length integer.");
+                  }
+                  else
+                  {
+                    inlineString = ReadSpanInlineString(data, ref position, blockOffset);
+                  }
+                }
+
+                if (hasStringPool)
+                {
+                  if (reference != 0)
+                    references.Add((values.Count, reference));
+                  values.Add(default);
+                }
+                else
+                {
+                  values.Add(inlineString);
+                }
               }
               referenceRows += referenceCount;
             }
@@ -442,11 +468,18 @@ namespace Altaxo.Serialization.Origin.Opju
         else if (data[position] == 0x01 && data[position + 1] == 0x00)
         {
           position += 2;
-          if (!TryReadSpanVariableInteger(data, ref position, out var reference))
-            throw new InvalidDataException($"The string reference of the value block at offset {blockOffset:X} is not a valid variable-length integer.");
-          if (reference != 0)
-            references.Add((values.Count, reference));
-          values.Add(default);
+          if (hasStringPool)
+          {
+            if (!TryReadSpanVariableInteger(data, ref position, out var reference))
+              throw new InvalidDataException($"The string reference of the value block at offset {blockOffset:X} is not a valid variable-length integer.");
+            if (reference != 0)
+              references.Add((values.Count, reference));
+            values.Add(default);
+          }
+          else
+          {
+            values.Add(ReadSpanInlineString(data, ref position, blockOffset));
+          }
           ++rows;
         }
         else
@@ -466,8 +499,43 @@ namespace Altaxo.Serialization.Origin.Opju
         {
           if (reference > int.MaxValue || !strings.TryGetValue((int)reference, out var text))
             throw new InvalidDataException($"The text numeric value block at offset {blockOffset:X} references the invalid string offset {reference}.");
+
           values[row] = new Variant(text);
         }
+      }
+    }
+
+    /// <summary>Reads a string that a text/numeric column without a string pool stores in the value block itself.</summary>
+    /// <param name="data">The bytes of the value block.</param>
+    /// <param name="position">On input the offset of the length byte, on output the offset behind the string.</param>
+    /// <param name="blockOffset">The offset of the introducing 0x0A byte, used for the diagnostics only.</param>
+    /// <returns>The string, or an empty variant for the length 0, which is the blank of the cell.</returns>
+    static Variant ReadSpanInlineString(ReadOnlySpan<byte> data, ref int position, int blockOffset)
+    {
+      RequireInsideBlock(data, position, blockOffset);
+      var length = data[position];
+      ++position;
+      if (length >= 0x80)
+        throw new InvalidDataException($"The text item of the value block at offset {blockOffset:X} has an invalid length {length:X2}.");
+      if (data.Length - position < length)
+        throw new InvalidDataException($"The text item of the value block at offset {blockOffset:X} reaches behind the end of the block.");
+
+      if (length == 0)
+        return default;
+
+      // A strict encoding is used so that a byte run that is not text makes the parser throw rather than produce
+      // replacement characters.
+      try
+      {
+        return new Variant(new UTF8Encoding(false, true).GetString(data.Slice(position, length)));
+      }
+      catch (DecoderFallbackException)
+      {
+        throw new InvalidDataException($"The text item of the value block at offset {blockOffset:X} is not valid UTF-8.");
+      }
+      finally
+      {
+        position += length;
       }
     }
 

@@ -24,7 +24,7 @@ namespace Altaxo.Serialization.Origin.Opju
     static OriginOpjuParser.WindowRecord Window => new()
     {
       Name = "Book1", Offset = 0, Payload = ReadOnlyMemory<byte>.Empty, Tag = 0x80, DeclaredLength = 1,
-      SubHeader = ReadOnlyMemory<byte>.Empty, ContentEnd = 0, Children = []
+      LengthBytes = ReadOnlyMemory<byte>.Empty, SubHeader = ReadOnlyMemory<byte>.Empty, ContentEnd = 0, Children = []
     };
 
     static T Bind<T>(string name, OriginOpjuParser? parser = null) where T : Delegate

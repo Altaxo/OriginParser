@@ -84,5 +84,26 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
         Assert.Empty(column.Comment);
       }
     }
+
+    [Theory]
+    [InlineData(0x81, 0x83)]
+    [InlineData(0x82, 0x82)]
+    public void UnprefixedColumnNameIsYWithEitherRowCountAndNameTag(byte countTag, byte nameTag)
+    {
+      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "ColumnFormula", "OneBookOneSheetTwoColumns.opju");
+      var data = File.ReadAllBytes(path);
+      int offset = data.AsSpan().IndexOf(new byte[] { 0x81, 0x01, 0x07, 0x83, 0x01, 0x42, 0x88, 0x01, 0x09 });
+      Assert.True(offset >= 0);
+      data[offset] = countTag;
+      data[offset + 3] = nameTag;
+
+      using var stream = new MemoryStream(data);
+      var columns = Assert.Single(Assert.Single(new OriginOpjuParser(stream).Books).Sheets).Columns;
+      Assert.Equal("A", columns[0].Name);
+      Assert.Equal(SpreadColumnType.X, columns[0].ColumnType);
+      Assert.Equal("B", columns[1].Name);
+      Assert.Equal(SpreadColumnType.Y, columns[1].ColumnType);
+      Assert.Equal(7, columns[1].Data[0].AsDouble());
+    }
   }
 }

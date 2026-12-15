@@ -102,7 +102,10 @@ namespace Altaxo.Serialization.Origin.Opju
     private static ReadOnlySpan<byte> NoteSectionHeader => new byte[] { 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00 };
 
     /// <summary>Maximum bytes examined for the optional named-value prefix of the note section.</summary>
-    private const int MaxNoteSectionPrefixLength = 4096;
+    /// <remarks>The prefix is the list of named parameter values that some projects write between the window section
+    /// and the note header. The list grows with the number of columns of the project, so the bound is generous; the
+    /// scan is self-terminating and stops at the first header, so the bound only guards against a runaway search.</remarks>
+    private const int MaxNoteSectionPrefixLength = 1 << 20;
 
     /// <summary>The bytes that introduce a PNG image.</summary>
     private static ReadOnlySpan<byte> PngSignature => new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
@@ -278,6 +281,8 @@ namespace Altaxo.Serialization.Origin.Opju
       // FillUpWithUnknownRegionRecords rely on. A project whose windows are notes or folders holds no window
       // description, so its window section is closed by the very same terminator alone.
       ReadWindowSection(data, _records[^1].NextOffset, previewImages);
+      RetainOnlyDescribedWorksheetSheets();
+      ResolveWorksheetCellFormulas();
 
       // Behind the window section stand the notes of the project, its entry in the results log and its folder
       // structure. How many separator runs stand between the sections is not fixed, so the section skips them itself.
@@ -367,6 +372,32 @@ namespace Altaxo.Serialization.Origin.Opju
         return false;
 
       run = new ByteCountedRunRecord { Offset = offset, Payload = new ReadOnlyMemory<byte>(data, offset, length) };
+      return true;
+    }
+
+    /// <summary>Frames a candidate two-byte-tag child within its parent's content.</summary>
+    /// <remarks>The candidate is accepted only when its end is the parent boundary or begins an ordinary child;
+    /// otherwise an opaque region could be mistaken for a record.</remarks>
+    static bool TryReadTwoByteTLVRecord(byte[] data, int offset, int payloadEndOffset, out TwoByteTLVRecord record)
+    {
+      record = null!;
+      if (payloadEndOffset - offset <= 3 || data[offset] is < 0xC0 or > 0xC3)
+        return false;
+
+      int length = data[offset + 2];
+      if (length > payloadEndOffset - offset - 3)
+        return false;
+      int next = offset + 3 + length;
+      if (next != payloadEndOffset && !IsValidTLVTag(data[next]))
+        return false;
+
+      record = new TwoByteTLVRecord
+      {
+        Offset = offset,
+        Tag = data[offset],
+        SecondTag = data[offset + 1],
+        Payload = new ReadOnlyMemory<byte>(data, offset + 3, length)
+      };
       return true;
     }
 
@@ -652,13 +683,13 @@ namespace Altaxo.Serialization.Origin.Opju
           var markerOffset = scan - (DataColumnSectionTerminator.Length - 2);
           RequireBytes(data, markerOffset, DataColumnSectionTerminator, "header of the window section");
           if (paddingOffset < markerOffset)
-            _records.Add(new UnknownRegionRecord { Offset = paddingOffset, Payload = new ReadOnlyMemory<byte>(data, paddingOffset, markerOffset - paddingOffset) });
+            _records.Add(new PaddingRecord { Offset = paddingOffset, Payload = new ReadOnlyMemory<byte>(data, paddingOffset, markerOffset - paddingOffset) });
           _records.Add(new WindowSectionHeaderRecord { Offset = markerOffset, Payload = new ReadOnlyMemory<byte>(data, markerOffset, DataColumnSectionTerminator.Length) });
           return;
         }
 
         if (paddingOffset != scan)
-          _records.Add(new UnknownRegionRecord { Offset = paddingOffset, Payload = new ReadOnlyMemory<byte>(data, paddingOffset, scan - paddingOffset) });
+          _records.Add(new PaddingRecord { Offset = paddingOffset, Payload = new ReadOnlyMemory<byte>(data, paddingOffset, scan - paddingOffset) });
 
         scan = ReadDataColumn(data, scan);
       }
@@ -686,11 +717,30 @@ namespace Altaxo.Serialization.Origin.Opju
       // The item type is not stored in the value block itself; it comes from the dataset descriptor, which
       // is the child record run of the parent record in front of the envelope.
       var descriptor = GetItemDescriptor(parent);
-      var valueBlock = ReadValueBlock(data, envelope.NextOffset, declaredLength, descriptor);
 
-      // The run behind the block holds the string pool of a text numeric column, so it has to be read before the
-      // values of the block can be decoded.
-      var (sectionEnd, stringPool) = ReadRunBehindValueBlock(data, valueBlock.NextOffset);
+      // The strings of a text/numeric column are either stored in the string pool behind the value block and
+      // referenced from the block, or - when the column has no pool - written into the block itself. The records
+      // behind the block therefore have to be known before its items can be walked. When the envelope announces
+      // the length of the block, their offset is known in advance and they are read first; otherwise the walk of
+      // the items has to deliver the end of the block first, and the walk assumes the pool references.
+      var declaredEnd = declaredLength > 0 ? envelope.NextOffset + 1 + (int)declaredLength : -1;
+      List<VariableLengthPrefixedRecord>? trailer = null;
+      ReadOnlyMemory<byte> stringPool = default;
+      var sectionEnd = -1;
+      if (declaredEnd is > 0 && declaredEnd < data.Length)
+      {
+        (sectionEnd, trailer, stringPool) = ReadRunBehindValueBlock(data, declaredEnd);
+      }
+
+      var valueBlock = ReadValueBlock(data, envelope.NextOffset, declaredLength, descriptor, hasStringPool: trailer is null || !stringPool.IsEmpty);
+
+      if (trailer is null)
+      {
+        (sectionEnd, trailer, stringPool) = ReadRunBehindValueBlock(data, valueBlock.NextOffset);
+      }
+
+      foreach (var record in trailer)
+        _records.Add(record);
 
       // now convert this into a dataset.
       ParseDataSetToDOM(parent, valueBlock, stringPool);
@@ -701,8 +751,10 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <summary>Reads the four variable-length-prefixed records behind a value block.</summary>
     /// <param name="data">The complete project bytes.</param>
     /// <param name="offset">The offset directly behind the value block.</param>
-    /// <returns>The offset of the zero padding in front of the next data column or section terminator, and the
-    /// string-pool body when one of the records carries one.</returns>
+    /// <returns>The offset of the zero padding in front of the next data column or section terminator, the four
+    /// records, and the string-pool body when one of the records carries one. The caller decides when the records
+    /// are added to the record list, so that the list stays ordered by offset even when the records are read in
+    /// advance of the value block.</returns>
     /// <remarks>
     /// <para>
     /// Exactly <see cref="ValueBlockTrailerRecordCount"/> records follow every value block, and only their framing is
@@ -721,15 +773,16 @@ namespace Altaxo.Serialization.Origin.Opju
     /// of the four records whenever one of them carries it.
     /// </para>
     /// </remarks>
-    (int NextOffset, ReadOnlyMemory<byte> StringPool) ReadRunBehindValueBlock(byte[] data, int offset)
+    (int NextOffset, List<VariableLengthPrefixedRecord> Records, ReadOnlyMemory<byte> StringPool) ReadRunBehindValueBlock(byte[] data, int offset)
     {
       ReadOnlyMemory<byte> stringPool = default;
+      var runs = new List<VariableLengthPrefixedRecord>(ValueBlockTrailerRecordCount);
       var scan = offset;
 
       for (var slot = 0; slot < ValueBlockTrailerRecordCount; ++slot)
       {
         var (run, nextOffset) = VariableLengthPrefixedRecord.Read(data, scan);
-        _records.Add(run);
+        runs.Add(run);
 
         if (stringPool.IsEmpty)
         {
@@ -742,7 +795,7 @@ namespace Altaxo.Serialization.Origin.Opju
         scan = nextOffset;
       }
 
-      return (scan, stringPool);
+      return (scan, runs, stringPool);
     }
 
     /// <summary>Extracts a string pool following another property set without changing the original record.</summary>
@@ -875,22 +928,11 @@ namespace Altaxo.Serialization.Origin.Opju
 
         behindBreaker = false;
 
-        // A few projects write a child whose tag does not fit into one byte: the tags C0 and C1 are followed by a
-        // second tag byte and a one byte length, e.g. C0 35 02 5F 41 for the name _A in front of the descriptor of
-        // the dataset A250. Nothing else is known about these records, so they are only framed by their length and
-        // kept as an unknown region. The run is resumed behind them only when the bytes behind them are the
-        // beginning of the next child, so an opaque region is never mistaken for such a record.
-        if (data[startOfChildren] is >= 0xC0 and <= 0xC3 && startOfChildren + 3 < payloadEndOffset)
+        if (TryReadTwoByteTLVRecord(data, startOfChildren, payloadEndOffset, out var twoByteRecord))
         {
-          int framedLength = 3 + data[startOfChildren + 2];
-          int behindFramed = startOfChildren + framedLength;
-          if (behindFramed <= payloadEndOffset &&
-              (behindFramed == payloadEndOffset || IsValidTLVTag(data[behindFramed])))
-          {
-            children.Add(new UnknownRegionRecord { Offset = startOfChildren, Payload = new ReadOnlyMemory<byte>(data, startOfChildren, framedLength) });
-            startOfChildren = behindFramed;
-            continue;
-          }
+          children.Add(twoByteRecord);
+          startOfChildren = twoByteRecord.NextOffset;
+          continue;
         }
 
         if (!IsValidTLVTag(data[startOfChildren]))
@@ -916,7 +958,7 @@ namespace Altaxo.Serialization.Origin.Opju
         children.Add(tail);
       }
 
-      var parentRecord = new ParentRecord { Offset = offset, Tag = tag, DeclaredLength = (int)declaredLength, Payload = payload, SubHeader = subheader, ContentEnd = payloadEndOffset, Children = children };
+      var parentRecord = new ParentRecord { Offset = offset, Tag = tag, DeclaredLength = (int)declaredLength, LengthBytes = new ReadOnlyMemory<byte>(data, offset + 1, payloadOffset - offset - 1), Payload = payload, SubHeader = subheader, ContentEnd = payloadEndOffset, Children = children };
 
       _records.Add(parentRecord);
       return parentRecord;
@@ -927,6 +969,8 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <param name="offset">The offset of the 0x0A byte that introduces the value block.</param>
     /// <param name="declaredLength">The byte count the envelope announces for the value block, 0 when it announces none.</param>
     /// <param name="descriptor">The type of the items stored in the value block.</param>
+    /// <param name="hasStringPool">Whether the records behind the block carry the string pool of the column, which
+    /// tells a text/numeric block whether its string items are references into that pool or written into the block.</param>
     /// <remarks>
     /// <para>
     /// A value block starts with the 0x0A byte behind its envelope; that byte is not counted by the envelope. The
@@ -940,7 +984,7 @@ namespace Altaxo.Serialization.Origin.Opju
     /// every value block of the fixture corpus that does announce its length.
     /// </para>
     /// </remarks>
-    ValueBlockRecord ReadValueBlock(byte[] data, int offset, long declaredLength, ValueBlockItemDescriptor descriptor)
+    ValueBlockRecord ReadValueBlock(byte[] data, int offset, long declaredLength, ValueBlockItemDescriptor descriptor, bool hasStringPool)
     {
       if (declaredLength < 0 || declaredLength > int.MaxValue)
         throw new InvalidDataException($"The value block at offset {offset:X} has an invalid declared length {declaredLength:X}.");
@@ -965,7 +1009,7 @@ namespace Altaxo.Serialization.Origin.Opju
       if (!TryReadVariableInteger(data, ref position, out var itemCount))
         throw new InvalidDataException($"The value block at offset {offset:X} does not store a valid number of items.");
 
-      var walkedEnd = WalkValueBlockItems(data, position, itemCount, descriptor, offset);
+      var walkedEnd = WalkValueBlockItems(data, position, itemCount, descriptor, offset, hasStringPool);
 
       if (walkedEnd < 0)
       {
@@ -980,7 +1024,7 @@ namespace Altaxo.Serialization.Origin.Opju
         throw new InvalidDataException($"The items of the value block at offset {offset:X} end at offset {walkedEnd:X}, but the envelope announces the block to end at offset {offset + 1 + (int)declaredLength:X}.");
       }
 
-      var result = new ValueBlockRecord { Offset = offset, Payload = new ReadOnlyMemory<byte>(data, offset, walkedEnd - offset), Item = descriptor, ItemCount = itemCount };
+      var result = new ValueBlockRecord { Offset = offset, Payload = new ReadOnlyMemory<byte>(data, offset, walkedEnd - offset), Item = descriptor, ItemCount = itemCount, HasStringPool = hasStringPool };
       _records.Add(result);
       return result;
     }
@@ -991,6 +1035,8 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <param name="itemCount">The number of items stored in the block.</param>
     /// <param name="descriptor">The type of the items.</param>
     /// <param name="blockOffset">The offset of the introducing 0x0A byte, used for the diagnostics only.</param>
+    /// <param name="hasStringPool">Whether the column has a string pool behind its value block; a text/numeric block
+    /// without one writes its strings into the block instead of referencing the pool.</param>
     /// <returns>-1 when the encoding of the item type is not self-terminating, so that only the length announced by
     /// the envelope can bound the block.</returns>
     /// <remarks>
@@ -1010,7 +1056,7 @@ namespace Altaxo.Serialization.Origin.Opju
     /// directly. The observed fixtures include all-ones patterns as valid numeric values.
     /// </para>
     /// </remarks>
-    static int WalkValueBlockItems(byte[] data, int position, uint itemCount, ValueBlockItemDescriptor descriptor, int blockOffset)
+    static int WalkValueBlockItems(byte[] data, int position, uint itemCount, ValueBlockItemDescriptor descriptor, int blockOffset, bool hasStringPool)
     {
       switch (descriptor.ItemType)
       {
@@ -1105,9 +1151,11 @@ namespace Altaxo.Serialization.Origin.Opju
 
         case ValueBlockItemType.TextNumeric:
           {
-            // A text numeric column mixes numbers, blanks and references into the string pool of the column.
-            // A run starts with ff ff, a standalone number with 00 00 and a standalone reference with 01 00.
-            // Reference zero is a blank. The block is closed by the two byte terminator ce fa.
+            // A text numeric column mixes numbers, blanks and strings. The strings are either references into the
+            // string pool behind the block, or - when the column has no pool - length prefixed strings written into
+            // the block itself.
+            // A run starts with ff ff, a standalone number with 00 00 and a standalone string with 01 00.
+            // The blank is stored as the reference 0 or as the empty string. The block is closed by ce fa.
             var rows = 0u;
             while (rows < itemCount)
             {
@@ -1133,16 +1181,23 @@ namespace Altaxo.Serialization.Origin.Opju
                 {
                   RequireInsideFile(data, position, blockOffset);
 
-                  // References use the same literal/repeated run controls as numeric rows; zero
-                  // is a blank reference, not a string in the pool.
+                  // The string items use the same literal/repeated run controls as numeric rows; the blank is
+                  // stored as the reference 0 or as the empty string.
                   for (var referenceRows = 0u; referenceRows < count;)
                   {
                     var referenceCount = ReadRunControl(data, ref position, count, referenceRows, blockOffset, out var isLiteralRun);
-                    var storedReferences = isLiteralRun ? referenceCount : 1u;
-                    for (var i = 0u; i < storedReferences; ++i)
+                    var storedItems = isLiteralRun ? referenceCount : 1u;
+                    for (var i = 0u; i < storedItems; ++i)
                     {
-                      if (!TryReadVariableInteger(data, ref position, out _))
-                        throw new InvalidDataException($"The string references of the value block at offset {blockOffset:X} contain an invalid variable-length integer.");
+                      if (hasStringPool)
+                      {
+                        if (!TryReadVariableInteger(data, ref position, out _))
+                          throw new InvalidDataException($"The string references of the value block at offset {blockOffset:X} contain an invalid variable-length integer.");
+                      }
+                      else
+                      {
+                        SkipInlineString(data, ref position, blockOffset);
+                      }
                     }
                     referenceRows += referenceCount;
                   }
@@ -1167,8 +1222,15 @@ namespace Altaxo.Serialization.Origin.Opju
               else if (data[position] == 0x01 && data[position + 1] == 0x00)
               {
                 position += 2;
-                if (!TryReadVariableInteger(data, ref position, out _))
-                  throw new InvalidDataException($"The string reference of the value block at offset {blockOffset:X} is not a valid variable-length integer.");
+                if (hasStringPool)
+                {
+                  if (!TryReadVariableInteger(data, ref position, out _))
+                    throw new InvalidDataException($"The string reference of the value block at offset {blockOffset:X} is not a valid variable-length integer.");
+                }
+                else
+                {
+                  SkipInlineString(data, ref position, blockOffset);
+                }
                 ++rows;
               }
               else
@@ -1188,6 +1250,27 @@ namespace Altaxo.Serialization.Origin.Opju
           // that does not reveal the end of the block.
           return -1;
       }
+    }
+
+    /// <summary>Skips a string that a text/numeric column without a string pool stores in the value block itself.</summary>
+    /// <param name="data">The complete project bytes.</param>
+    /// <param name="position">On input the offset of the length byte, on output the offset behind the string.</param>
+    /// <param name="blockOffset">The offset of the introducing 0x0A byte, used for the diagnostics only.</param>
+    /// <remarks>
+    /// The framing is the one of the items of a text column: a single length byte below 0x80 followed by the UTF-8
+    /// bytes of the string. The length 0 is the blank of the cell.
+    /// </remarks>
+    static void SkipInlineString(byte[] data, ref int position, int blockOffset)
+    {
+      RequireInsideFile(data, position, blockOffset);
+      var length = data[position];
+      ++position;
+      if (length >= 0x80)
+        throw new InvalidDataException($"The text item of the value block at offset {blockOffset:X} has an invalid length {length:X2}.");
+
+      position += length;
+      if (position > data.Length)
+        throw new InvalidDataException($"The text item of the value block at offset {blockOffset:X} reaches behind the end of the file.");
     }
 
     /// <summary>Reads the control value of a run and reports how many values the run holds.</summary>
@@ -1362,17 +1445,47 @@ namespace Altaxo.Serialization.Origin.Opju
           continue;
 
         var payload = child.Payload.Span;
-        int baseType;
-        int subType;
+        int baseType = 0;
+        int subType = 0;
         if ((child.Tag == 0x81 || child.Tag == 0x86) && payload.Length >= 4 && payload[2] == 3)
         {
           baseType = payload[0];
           subType = payload[1];
         }
+        else if ((child.Tag == 0x81 || child.Tag == 0x86) && payload.Length >= 4)
+        {
+          // Some 4.3683 projects put unresolved bytes in front of the usual base/sub-type/03 sequence.
+          bool foundTypeHeader = false;
+          for (int typeOffset = 1; typeOffset <= payload.Length - 3; ++typeOffset)
+          {
+            if (payload[typeOffset + 2] != 3 ||
+                ClassifyItemType(payload[typeOffset], payload[typeOffset + 1], width, isUnsigned).ItemType == ValueBlockItemType.Unknown)
+              continue;
+
+            baseType = payload[typeOffset];
+            subType = payload[typeOffset + 1];
+            foundTypeHeader = true;
+            break;
+          }
+          if (!foundTypeHeader)
+            continue;
+        }
         else if ((child.Tag == 0x82 || child.Tag == 0x87) && payload.Length == 3 && payload[1] == 3)
         {
           baseType = -1;
           subType = payload[0];
+        }
+        else if (child.Tag == 0x84 && payload.Length >= 5 && payload[4] == 3)
+        {
+          // Additional 4.3683 projects can pack two unresolved bytes in front of the base type,
+          // sub type and 03 separator of the dataset type header.
+          baseType = payload[2];
+          subType = payload[3];
+        }
+        else if (child.Tag == 0x86 && payload.Length == 2 && payload[0] == 0xF0)
+        {
+          baseType = -1;
+          subType = payload[1];
         }
         else
         {
@@ -1399,6 +1512,10 @@ namespace Altaxo.Serialization.Origin.Opju
       {
         itemType = ValueBlockItemType.Double;
       }
+      else if (baseType < 0 && width == 0x0A)
+      {
+        itemType = ValueBlockItemType.TextNumeric;
+      }
       else if (baseType >= 0)
       {
         switch ((baseType, width))
@@ -1414,6 +1531,18 @@ namespace Altaxo.Serialization.Origin.Opju
           case (0x01, 0x04): itemType = isUnsigned ? ValueBlockItemType.UInt32 : ValueBlockItemType.Int32; break;
           case (0x03, 0x02): itemType = isUnsigned ? ValueBlockItemType.UInt16 : ValueBlockItemType.Int16; break;
           case (0x21, 0x01): itemType = isUnsigned ? ValueBlockItemType.Byte : ValueBlockItemType.SByte; break;
+          default:
+            // The element width of a text or text/numeric column is the text capacity of the column, which the user
+            // chooses, so it is not limited to the 0x32 and 0x0A of the fixture corpus. The low nibble of the sub
+            // type tells the two families apart: 1 marks a text/numeric column, 0 a text column, while the high
+            // nibble only records the format history of the column. The bases 0x20, 0x21 and 0x30 are the text
+            // bases; the base 0x21 with the sub type nibble 8 and the width 1 is a byte column, which the switch
+            // above already covers.
+            if (baseType is 0x20 or 0x21 or 0x30 && (subType & 0x0F) == 1)
+              itemType = ValueBlockItemType.TextNumeric;
+            else if (baseType is 0x20 or 0x21 && (subType & 0x0F) == 0 && width > 0x0A)
+              itemType = ValueBlockItemType.Text;
+            break;
         }
       }
 
@@ -1477,23 +1606,34 @@ namespace Altaxo.Serialization.Origin.Opju
           return;
         }
 
-        var window = WindowRecord.Read(data, offset);
-        _records.Add(window);
-
-        ParseWindowRecordToDOM(window);
-
-        // The preview image closes the entry of this window. Its offset is the one the image table announces,
-        // because the images of the project stand in the order of the window descriptions.
         if (!(imageIndex < previewImages.Count))
-          throw new InvalidDataException($"The window description at offset {window.Offset:X} is not closed by a preview image: the image table of the project announces only {previewImages.Count} images.");
+          throw new InvalidDataException($"The window section is not closed by a preview image: the image table of the project announces only {previewImages.Count} images.");
 
         var image = previewImages[imageIndex];
-        if (!(image.Offset >= window.NextOffset))
-          throw new InvalidDataException($"The preview image at offset {image.Offset:X} of the window description at offset {window.Offset:X} stands inside that description.");
 
-        // The area between the description and the image holds the long name and the comment of the window and,
-        // for a worksheet, the description and the name of its sheet.
-        ReadWindowArea(data, window, image.Offset);
+        // A window description is followed by its area, and the area is followed by the next window description
+        // or by the preview image. Several window descriptions can stand between two preview images, so the
+        // windows are read one after another until the preview image of this entry is reached. Only the window
+        // whose area ends directly with the preview image owns that image.
+        while (offset < image.Offset)
+        {
+          var window = WindowRecord.Read(data, offset);
+          _records.Add(window);
+
+          var domWindow = ParseWindowRecordToDOM(window);
+
+          if (!(image.Offset >= window.NextOffset))
+            throw new InvalidDataException($"The preview image at offset {image.Offset:X} of the window description at offset {window.Offset:X} stands inside that description.");
+
+          // The area ends with the next window description or with the preview image.
+          int areaEnd = FindNextWindowDescription(data, window.NextOffset, image.Offset);
+          ReadWindowArea(data, window, areaEnd);
+
+          if (domWindow is not null && areaEnd == image.Offset)
+            domWindow.PreviewImageBytes = image.Payload;
+
+          offset = areaEnd;
+        }
 
         _records.Add(image);
 
@@ -1501,12 +1641,43 @@ namespace Altaxo.Serialization.Origin.Opju
         // of the section follows it directly.
         var behindImage = image.NextOffset;
         if (!(behindImage < data.Length && data[behindImage] == 0x0A))
-          throw new InvalidDataException($"The preview image at offset {image.Offset:X} of the window description at offset {window.Offset:X} is not closed by 0x0A.");
+          throw new InvalidDataException($"The preview image at offset {image.Offset:X} is not closed by 0x0A.");
 
         offset = behindImage + 1;
         if (!(offset < data.Length))
           throw new InvalidDataException($"The window section is not terminated behind the preview image at offset {image.Offset:X}.");
       }
+    }
+
+    /// <summary>Checks whether the specified offset starts a window description.</summary>
+    /// <param name="data">The complete project bytes.</param>
+    /// <param name="position">The offset that is checked.</param>
+    /// <remarks>
+    /// A window description begins with the tag <c>0x80</c>, a window kind byte, the length of the name field and
+    /// two NUL bytes in front of the name. The kind bytes observed in the fixture corpus lie between <c>0x71</c>
+    /// and <c>0x7B</c>, and the name field length is small. The first byte of the name is a printable character.
+    /// These constraints keep the check from matching arbitrary byte runs inside the area of a window.
+    /// </remarks>
+    static bool IsWindowDescriptionStart(byte[] data, int position) =>
+      position + 5 < data.Length &&
+      data[position] == 0x80 &&
+      data[position + 1] >= 0x71 && data[position + 1] <= 0x7B &&
+      data[position + 2] < 64 &&
+      data[position + 3] == 0x00 &&
+      data[position + 4] == 0x00 &&
+      data[position + 5] >= 0x20 && data[position + 5] <= 0x7E;
+
+    /// <summary>Finds the offset of the first window description between the start and the end.</summary>
+    /// <param name="data">The complete project bytes.</param>
+    /// <param name="start">The offset the scan begins at.</param>
+    /// <param name="end">The offset the scan must not pass.</param>
+    /// <returns>The offset of the first window description, or <paramref name="end"/> when none is found.</returns>
+    static int FindNextWindowDescription(byte[] data, int start, int end)
+    {
+      for (int position = start; position < end; ++position)
+        if (IsWindowDescriptionStart(data, position))
+          return position;
+      return end;
     }
 
 
@@ -1529,8 +1700,9 @@ namespace Altaxo.Serialization.Origin.Opju
     /// </para>
     /// <para>
     /// A notes description and the description of the results log entry are told apart by the first byte of their
-    /// payload, which is <c>0x01</c> in a notes description and <c>0x9D</c> in the results log description. All 247
-    /// projects of the fixture corpus hold exactly one results log entry, and 4 of them hold the 5 notes entries.
+    /// payload, which is <c>0x01</c> or <c>0x05</c> in a notes description and <c>0x9D</c> in the results log
+    /// description. All 247 projects of the fixture corpus hold exactly one results log entry, and 4 of them hold
+    /// the 5 notes entries.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidDataException">The section holds no results log entry, an entry does not have the shape
@@ -1584,8 +1756,11 @@ namespace Altaxo.Serialization.Origin.Opju
       int limit = offset + Math.Min(data.Length - offset, MaxNoteSectionPrefixLength);
       while (position < limit)
       {
+        // A parameter name is a run of letters, digits and underscores; it is closed by 0A, then eight value bytes
+        // and a second 0A follow it directly.
         int nameStart = position;
-        while (position < limit && (data[position] is >= (byte)'A' and <= (byte)'Z' or >= (byte)'a' and <= (byte)'z' ||
+        while (position < limit && (data[position] is >= (byte)'A' and <= (byte)'Z' or >= (byte)'a' and <= (byte)'z' or
+                                    >= (byte)'0' and <= (byte)'9' ||
                                     position > nameStart && data[position] == (byte)'_'))
           ++position;
         int nameLength = position - nameStart;
@@ -1602,7 +1777,7 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <param name="data">The complete project bytes.</param>
     /// <param name="offset">The offset of the tag of the description.</param>
     /// <remarks>Results-log descriptions start with <c>0x9D</c> or with the framing for a compressed log.
-    /// The payload of a note description starts with <c>0x01</c>.</remarks>
+    /// The payload of a note description starts with <c>0x01</c> or <c>0x05</c>.</remarks>
     static bool IsResultsLogDescription(byte[] data, int offset)
     {
       if (!(offset + 2 < data.Length) || data[offset] != 0x80)
@@ -1614,8 +1789,12 @@ namespace Altaxo.Serialization.Origin.Opju
           (data[position] == 0x9d || IsCompressedResultsLogDescription(data.AsSpan(position, (int)declaredLength)));
     }
 
+    /// <summary>Tells whether the payload is the description of a compressed results log entry.</summary>
+    /// <remarks>The description starts with the framing <c>98 01 01 81</c> and ends with <c>B5</c>; the project
+    /// identifiers stand between them. The two external projects frame 22 bytes and the additional project of
+    /// 4.3683 frames 21 bytes, so the length of the description is not fixed.</remarks>
     static bool IsCompressedResultsLogDescription(ReadOnlySpan<byte> payload) =>
-        payload.Length == 0x16 && payload.StartsWith((ReadOnlySpan<byte>)[0x98, 0x01, 0x01, 0x81, 0x10]) && payload[^1] == 0xb5;
+        payload.Length >= 21 && payload.StartsWith((ReadOnlySpan<byte>)[0x98, 0x01, 0x01, 0x81]) && payload[^1] == 0xb5;
 
     /// <summary>Reads one notes entry: its description, its name, its text and the block that closes the entry.</summary>
     /// <param name="data">The complete project bytes.</param>
@@ -1636,8 +1815,9 @@ namespace Altaxo.Serialization.Origin.Opju
     /// so the block is framed by that shape instead of by a length.
     /// </para>
     /// </remarks>
-    /// <exception cref="InvalidDataException">The description is truncated, does not start with <c>01</c>, is not
-    /// followed by the name record, or the name, the text or the closing block does not have the described shape.</exception>
+    /// <exception cref="InvalidDataException">The description is truncated, does not start with <c>01</c> or
+    /// <c>05</c>, is not followed by the name record, or the name, the text or the closing block does not have the
+    /// described shape.</exception>
     int ReadNoteEntry(byte[] data, int offset)
     {
       if (!(offset + 2 <= data.Length))
@@ -1655,8 +1835,10 @@ namespace Altaxo.Serialization.Origin.Opju
       if (!(payloadOffset + declaredLength <= data.Length))
         throw new InvalidDataException($"The notes description at offset {offset:X} reaches behind the end of the file.");
 
-      if (!(data[payloadOffset] == 0x01))
-        throw new InvalidDataException($"The notes description at offset {offset:X} does not start with 01, but with {data[payloadOffset]:X2}.");
+      // The first payload byte is a notes kind marker: 01 in the fixture corpus and 05 in the additional project
+      // of 4.3683, whose note keeps the default name "Notes".
+      if (!(data[payloadOffset] is 0x01 or 0x05))
+        throw new InvalidDataException($"The notes description at offset {offset:X} does not start with 01 or 05, but with {data[payloadOffset]:X2}.");
 
       // The tag of the name record is the last byte the declared length counts, and the name itself stands behind it.
       var nameTagOffset = payloadOffset + (int)declaredLength - 1;
@@ -1870,7 +2052,29 @@ namespace Altaxo.Serialization.Origin.Opju
             additions.Add(new UnknownRegionRecord { Offset = unknownStart, Payload = new ReadOnlyMemory<byte>(data, unknownStart, position - unknownStart) });
           additions.Add(parent);
           position = parent.NextOffset;
+          if (TryReadGraphPropertyBlock(data, parent, end, out var prefix, out var propertyBlock))
+          {
+            additions.Add(prefix);
+            additions.Add(propertyBlock);
+            position = propertyBlock.NextOffset;
+          }
           unknownStart = position;
+        }
+        else if ((additions.Count > 0 ? additions[^1] : insertIndex > 0 ? _records[insertIndex - 1] : null) is ParentRecord precedingParent &&
+                 precedingParent.NextOffset == position &&
+                 TryReadParentTrailingTLVRun(data, position, end, out var trailingRun, out int trailingEnd))
+        {
+          additions.AddRange(trailingRun);
+          position = trailingEnd;
+          unknownStart = trailingEnd;
+        }
+        else if (TryReadPageSectionTLVRun(data, position, end, out var run, out int runEnd))
+        {
+          if (position > unknownStart)
+            additions.Add(new UnknownRegionRecord { Offset = unknownStart, Payload = new ReadOnlyMemory<byte>(data, unknownStart, position - unknownStart) });
+          additions.AddRange(run);
+          position = runEnd;
+          unknownStart = runEnd;
         }
         else
         {
@@ -1880,6 +2084,174 @@ namespace Altaxo.Serialization.Origin.Opju
       if (unknownStart < end)
         additions.Add(new UnknownRegionRecord { Offset = unknownStart, Payload = new ReadOnlyMemory<byte>(data, unknownStart, end - unknownStart) });
       _records.InsertRange(insertIndex, additions);
+    }
+
+    /// <summary>Frames the observed counted property block following a candidate graph-area parent.</summary>
+    /// <remarks>The four-byte prefix is retained intact because it is not established whether it is one marker or an
+    /// empty TLV followed by a separator. Recognition is restricted to the observed parent subheader and a complete
+    /// property block, so bytes resembling the prefix inside arbitrary unknown regions are not reclassified.</remarks>
+    static bool TryReadGraphPropertyBlock(byte[] data, ParentRecord parent, int end,
+        out GraphPropertyBlockPrefixRecord prefix, out VariableLengthPrefixedRecord propertyBlock)
+    {
+      prefix = null!;
+      propertyBlock = null!;
+      int offset = parent.NextOffset;
+      if (!parent.SubHeader.Span.SequenceEqual(new byte[] { 0x03, 0x00, 0x00, 0x1F }) ||
+          end - offset < 6 || !data.AsSpan(offset, 4).SequenceEqual(new byte[] { 0xA6, 0x00, 0x0A, 0x00 }))
+        return false;
+
+      int body = offset + 4;
+      if (!TryReadVariableInteger(data, ref body, out uint length) || body >= end || length == 0 ||
+          length >= (uint)(end - body) || data[body] != 0x01 || data[body + (int)length] != 0x0A)
+        return false;
+
+      prefix = new GraphPropertyBlockPrefixRecord { Offset = offset, Payload = data.AsMemory(offset, 4) };
+      (propertyBlock, _) = VariableLengthPrefixedRecord.Read(data, offset + 4, end);
+      return true;
+    }
+
+    /// <summary>Frames a completely terminated run of TLVs immediately following a parent record.</summary>
+    /// <remarks>The tag AA is observed here but is not assumed to be valid in other contexts. A complete terminator
+    /// is required before committing any records, so a truncated or ambiguous run remains unknown.</remarks>
+    static bool TryReadParentTrailingTLVRun(byte[] data, int offset, int end, out List<IRecord> records, out int next)
+    {
+      records = [];
+      next = offset;
+      int position = offset;
+      while (end - position >= 2 && (IsValidTLVTag(data[position]) || data[position] == 0xAA) &&
+             data[position + 1] < 0x80 && data[position + 1] <= end - position - 2 &&
+             !TryReadCandidateParent(data, position, end, out _))
+      {
+        int length = data[position + 1];
+        records.Add(new TLVRecord { Offset = position, Tag = data[position], Payload = data.AsMemory(position + 2, length) });
+        position += 2 + length;
+      }
+
+      if (records.Count == 0)
+        return false;
+
+      int zeroStart = position;
+      while (position < end && data[position] == 0x00)
+        ++position;
+      if (end - position < 4 || data[position] != 0x0A || data[position + 1] != 0x00 ||
+          data[position + 2] != 0x00 || data[position + 3] != 0x00)
+        return false;
+
+      if (position > zeroStart)
+        records.Add(new ZeroBytesFillerRecord { Offset = zeroStart, Payload = data.AsMemory(zeroStart, position - zeroStart) });
+      records.Add(new Separator000ARecord { Offset = position, Payload = data.AsMemory(position, 4) });
+      next = position + 4;
+      return true;
+    }
+
+    /// <summary>Frames the record group that introduces a page section of a window inside an unrecognized span.</summary>
+    /// <param name="data">The complete project bytes.</param>
+    /// <param name="offset">The offset to examine.</param>
+    /// <param name="end">The offset behind the last byte of the unrecognized span.</param>
+    /// <param name="records">The framed records of the group, including the separator behind it.</param>
+    /// <param name="next">The offset directly behind the framed group.</param>
+    /// <returns><see langword="true"/> when the position starts a framed group.</returns>
+    /// <remarks>
+    /// <para>
+    /// A page section of a window is introduced by a zero length record, <c>92 00</c> in front of the page section of a
+    /// worksheet and <c>A9 00</c> in front of the page section of a matrix, followed by the settings record of the page
+    /// section, e.g. <c>92 00 80 04 02 38 20 8F</c>, and closed by the <c>00 00 00 00 0A 00 00 00</c> separator. The same
+    /// pair introduces the trailer of a worksheet page, see <see cref="TryReadPageEndTLVRecords"/>; in windows whose page
+    /// section is not read by the window area code, this is the only framing available.
+    /// </para>
+    /// <para>
+    /// The group is only recognized when it starts with the zero length record: the records behind it are
+    /// indistinguishable from other content bytes everywhere else. A record whose length byte has the high bit set ends
+    /// the group, because its length is a multi byte variable integer that reaches into the page section data; framing
+    /// such a record by its first length byte alone would swallow the records behind it. A position that is a candidate
+    /// parent record ends the group as well, because a parent record is the better interpretation of it.
+    /// </para>
+    /// </remarks>
+    static bool TryReadPageSectionTLVRun(byte[] data, int offset, int end, out List<IRecord> records, out int next)
+    {
+      records = [];
+      next = offset;
+      if (end - offset < 2 || (data[offset] != 0x92 && data[offset] != 0xA9) || data[offset + 1] != 0x00)
+        return false;
+
+      int position = offset;
+      while (end - position >= 2 && IsValidTLVTag(data[position]) && data[position + 1] < 0x80 && data[position + 1] <= end - position - 2 &&
+             !TryReadCandidateParent(data, position, end, out _))
+      {
+        var record = CreateTLVRecord(data, position, 0x7F);
+        records.Add(record);
+        position = record.NextOffset;
+        if (records.Count == 2 && records[0] is TLVRecord anchor && anchor.Tag == 0x92 &&
+            TryReadGraphCompressedSettings(data, record, position, end, out var compressed))
+        {
+          records.Add(compressed);
+          records.Add(new ZeroBytesFillerRecord { Offset = compressed.NextOffset, Payload = data.AsMemory(compressed.NextOffset, 3) });
+          next = compressed.NextOffset + 3;
+          return true;
+        }
+      }
+
+      // The run is closed by the zero bytes and the 0A markers behind it. They are framed as a separator when they
+      // contain a 0A marker, and as filler otherwise.
+      int separatorStart = position;
+      bool hasMarker = false;
+      while (position < end && (data[position] == 0x00 || data[position] == 0x0A))
+      {
+        if (data[position] == 0x0A)
+          hasMarker = true;
+        ++position;
+      }
+      if (position > separatorStart)
+      {
+        var payload = new ReadOnlyMemory<byte>(data, separatorStart, position - separatorStart);
+        records.Add(hasMarker
+          ? new Separator000ARecord { Offset = separatorStart, Payload = payload }
+          : new ZeroBytesFillerRecord { Offset = separatorStart, Payload = payload });
+      }
+
+      next = position;
+      return true;
+    }
+
+    /// <summary>Recognizes the observed graph settings prefix and validates the following bounded LZ4 block.</summary>
+    static bool TryReadGraphCompressedSettings(byte[] data, TLVRecord settings, int offset, int end,
+        [NotNullWhen(true)] out GraphCompressedSettingsRecord? record)
+    {
+      record = null;
+      var header = settings.Payload.Span;
+      if (settings.Tag != 0x80 || header.Length != 17 || header[0] != 0x07 || header[1] != 0x03 ||
+          header[8] != 0x8C || header[9] != 0x01 || header[11] != 0x80 || header[12] != 0x04 ||
+          offset >= end || data[offset] != 0x81)
+        return false;
+
+      int position = offset + 1;
+      if (!TryReadVariableInteger(data, ref position, out uint uncompressedLength) || position >= end || uncompressedLength == 0 ||
+          !TryReadVariableInteger(data, ref position, out uint compressedLength) || position > end - 3 ||
+          compressedLength == 0 || compressedLength > (uint)(end - position - 3))
+        return false;
+
+      int blockEnd = position + (int)compressedLength;
+      if (data[blockEnd] != 0 || data[blockEnd + 1] != 0 || data[blockEnd + 2] != 0)
+        return false;
+
+      // A matching prefix alone is not enough to distinguish arbitrary page bytes from a compressed block.
+      try
+      {
+        _ = DecodeLz4(data.AsSpan(position, (int)compressedLength), uncompressedLength, $"graph settings at offset {offset:X}");
+      }
+      catch (InvalidDataException)
+      {
+        return false;
+      }
+
+      record = new GraphCompressedSettingsRecord
+      {
+        Offset = offset,
+        Payload = data.AsMemory(offset, blockEnd - offset),
+        UncompressedLength = uncompressedLength,
+        CompressedData = data.AsMemory(position, (int)compressedLength)
+      };
+      return true;
     }
 
     /// <summary>Tests whether a span starts with a bounded parent candidate containing at least two children.</summary>
@@ -1953,6 +2325,13 @@ namespace Altaxo.Serialization.Origin.Opju
         }
         behindBreaker = false;
 
+        if (TryReadTwoByteTLVRecord(data, position, payloadEnd, out var twoByteRecord))
+        {
+          children.Add(twoByteRecord);
+          position = twoByteRecord.NextOffset;
+          continue;
+        }
+
         if (payloadEnd - position < 2 || !IsValidTLVTag(data[position]) || data[position + 1] > payloadEnd - position - 2)
           break;
         int childLength = data[position + 1];
@@ -1970,6 +2349,7 @@ namespace Altaxo.Serialization.Origin.Opju
         Offset = offset,
         Tag = data[offset],
         DeclaredLength = (int)declaredLength,
+        LengthBytes = new ReadOnlyMemory<byte>(data, offset + 1, payloadOffset - offset - 1),
         Payload = new ReadOnlyMemory<byte>(data, payloadOffset, payloadEnd - payloadOffset),
         SubHeader = new ReadOnlyMemory<byte>(data, payloadOffset, subHeaderLength),
         ContentEnd = payloadEnd,

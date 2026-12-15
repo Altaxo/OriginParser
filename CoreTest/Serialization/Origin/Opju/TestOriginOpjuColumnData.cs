@@ -101,6 +101,31 @@ namespace Altaxo.Serialization.Origin.Opju
 
 
 
+    /// <summary>Verifies the double literal run used by Zeit columns such as V12T31303050S_B.</summary>
+    [Fact]
+    public void DoubleLiteralRunDecodesPredictedValues()
+    {
+      byte[] data =
+      [
+        0x0A, 5, 30, 5, 0x0C, 0xE7,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xD8, 0x3F,
+        0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x01,
+        0x0E, 0x24, 0x5F, 0xF2, 0x25, 0x5F, 0xF2,
+        0x01, 0x08, 0x50, 0x17, 0x6C, 0xC1, 0x16, 0x6C, 0xC1,
+        0xD8, 0x3F, 0x2E, 0x65
+      ];
+      var descriptor = new OriginOpjuParser.ValueBlockItemDescriptor(OriginOpjuParser.ValueBlockItemType.Double, 1, 0x52, 8, false);
+      var block = new OriginOpjuParser.ValueBlockRecord { Offset = 0, Payload = data, Item = descriptor, ItemCount = 30 };
+      var decode = typeof(OriginOpjuParser).GetMethod("DecodeValueBlock", BindingFlags.Static | BindingFlags.NonPublic)!
+          .CreateDelegate<Func<OriginOpjuParser.ValueBlockRecord, ReadOnlyMemory<byte>, List<Variant>>>();
+
+      var values = decode(block, ReadOnlyMemory<byte>.Empty);
+
+      Assert.Equal(0.375, values[0].AsDouble());
+      Assert.Equal(0.39375, values[1].AsDouble());
+      Assert.Equal(0.38680555555555557, values[2].AsDouble());
+    }
+
     /// <summary>Verifies that a truncated complex literal is rejected.</summary>
     [Fact]
     public void TruncatedComplexLiteralIsRejected()
@@ -162,8 +187,8 @@ namespace Altaxo.Serialization.Origin.Opju
       byte[] data = [0x0A, 5, 5, 0, 0, 0x65, 0, 0, 0x1A, 0xF0, 0x3F, 1, 0, 0, 0, 0, 0x65, 0, 0, 0x1A, 0, 0x40, 0xCE, 0xFA];
       var descriptor = new OriginOpjuParser.ValueBlockItemDescriptor(OriginOpjuParser.ValueBlockItemType.TextNumeric, 0x21, 0x61, 10, false);
       var walk = typeof(OriginOpjuParser).GetMethod("WalkValueBlockItems", BindingFlags.Static | BindingFlags.NonPublic)!
-          .CreateDelegate<Func<byte[], int, uint, OriginOpjuParser.ValueBlockItemDescriptor, int, int>>();
-      Assert.Equal(data.Length, walk(data, 3, 5, descriptor, 0));
+          .CreateDelegate<Func<byte[], int, uint, OriginOpjuParser.ValueBlockItemDescriptor, int, bool, int>>();
+      Assert.Equal(data.Length, walk(data, 3, 5, descriptor, 0, true));
       var values = DecodeTextNumericBlock(data, 5);
       Assert.Equal(5, values.Count);
       Assert.True(values[0].IsEmpty);
@@ -171,6 +196,38 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.True(values[2].IsEmpty);
       Assert.True(values[3].IsEmpty);
       Assert.Equal(2.0, values[4].AsDouble());
+    }
+
+    /// <summary>
+    /// A text/numeric column without a string pool behind its value block writes the strings into the block itself:
+    /// a length byte below 0x80 followed by the UTF-8 bytes, the length 0 being the blank. The rows here are the cell
+    /// references of such a column.
+    /// </summary>
+    [Fact]
+    public void TextNumericWithoutStringPoolDecodesInlineStrings()
+    {
+      byte[] data =
+      [
+        0x0A, 5, 6,
+        0xFF, 0xFF, 3, 1, 0x05,                   // three different strings
+          2, (byte)'a', (byte)'b', 0, 1, (byte)'x',
+        0xFF, 0xFF, 2, 1, 4,                      // two equal strings
+          3, (byte)'A', (byte)'B', (byte)'C',
+        0x01, 0x00, 2, (byte)'c', (byte)'d',      // a standalone string row
+        0xCE, 0xFA
+      ];
+      var descriptor = new OriginOpjuParser.ValueBlockItemDescriptor(OriginOpjuParser.ValueBlockItemType.TextNumeric, 0x21, 0x61, 10, false);
+      var walk = typeof(OriginOpjuParser).GetMethod("WalkValueBlockItems", BindingFlags.Static | BindingFlags.NonPublic)!
+          .CreateDelegate<Func<byte[], int, uint, OriginOpjuParser.ValueBlockItemDescriptor, int, bool, int>>();
+      Assert.Equal(data.Length, walk(data, 3, 6, descriptor, 0, false));
+
+      var block = new OriginOpjuParser.ValueBlockRecord { Offset = 0, Payload = data, Item = descriptor, ItemCount = 6, HasStringPool = false };
+      var decode = typeof(OriginOpjuParser).GetMethod("DecodeValueBlock", BindingFlags.Static | BindingFlags.NonPublic)!
+          .CreateDelegate<Func<OriginOpjuParser.ValueBlockRecord, ReadOnlyMemory<byte>, List<Variant>>>();
+      var values = decode(block, ReadOnlyMemory<byte>.Empty);
+
+      Assert.Equal(new[] { "ab", string.Empty, "x", "ABC", "ABC", "cd" },
+          values.Select(value => value.IsEmpty ? string.Empty : value.AsString()));
     }
 
     /// <summary>Verifies that string-reference runs can contain blank values.</summary>
@@ -213,19 +270,19 @@ namespace Altaxo.Serialization.Origin.Opju
       var data = prefix.Concat(reference).Concat(new byte[] { 0xCE, 0xFA }).ToArray();
       var descriptor = new OriginOpjuParser.ValueBlockItemDescriptor(OriginOpjuParser.ValueBlockItemType.TextNumeric, 0x21, 0x61, 10, false);
       var walk = typeof(OriginOpjuParser).GetMethod("WalkValueBlockItems", BindingFlags.Static | BindingFlags.NonPublic)!
-          .CreateDelegate<Func<byte[], int, uint, OriginOpjuParser.ValueBlockItemDescriptor, int, int>>();
+          .CreateDelegate<Func<byte[], int, uint, OriginOpjuParser.ValueBlockItemDescriptor, int, bool, int>>();
       var decode = typeof(OriginOpjuParser).GetMethod("DecodeValueBlock", BindingFlags.Static | BindingFlags.NonPublic)!
           .CreateDelegate<Func<OriginOpjuParser.ValueBlockRecord, ReadOnlyMemory<byte>, List<Variant>>>();
       var block = new OriginOpjuParser.ValueBlockRecord { Offset = 0, Payload = data, Item = descriptor, ItemCount = 1 };
       var pool = ReadFixture("TwoWorksheets.opju").AsMemory(0x2D3, 0x3F);
       if (oversized)
       {
-        Assert.Equal(data.Length, walk(data, 3, 1, descriptor, 0));
+        Assert.Equal(data.Length, walk(data, 3, 1, descriptor, 0, true));
         Assert.Contains("invalid string offset", Assert.Throws<InvalidDataException>(() => decode(block, pool)).Message);
       }
       else
       {
-        Assert.Contains("variable-length integer", Assert.Throws<InvalidDataException>(() => walk(data, 3, 1, descriptor, 0)).Message);
+        Assert.Contains("variable-length integer", Assert.Throws<InvalidDataException>(() => walk(data, 3, 1, descriptor, 0, true)).Message);
         Assert.Contains("variable-length integer", Assert.Throws<InvalidDataException>(() => decode(block, pool)).Message);
       }
     }
@@ -337,8 +394,8 @@ namespace Altaxo.Serialization.Origin.Opju
       var descriptor = new OriginOpjuParser.ValueBlockItemDescriptor(
           OriginOpjuParser.ValueBlockItemType.TextNumeric, 0x21, 0x61, 10, false);
       var walk = typeof(OriginOpjuParser).GetMethod("WalkValueBlockItems", BindingFlags.Static | BindingFlags.NonPublic)!
-          .CreateDelegate<Func<byte[], int, uint, OriginOpjuParser.ValueBlockItemDescriptor, int, int>>();
-      Assert.Equal(data.Length, walk(data, 3, rows, descriptor, 0));
+          .CreateDelegate<Func<byte[], int, uint, OriginOpjuParser.ValueBlockItemDescriptor, int, bool, int>>();
+      Assert.Equal(data.Length, walk(data, 3, rows, descriptor, 0, true));
 
       var block = new OriginOpjuParser.ValueBlockRecord { Offset = 0, Payload = data, Item = descriptor, ItemCount = rows };
       var decode = typeof(OriginOpjuParser).GetMethod("DecodeValueBlock", BindingFlags.Static | BindingFlags.NonPublic)!

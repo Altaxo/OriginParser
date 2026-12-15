@@ -116,7 +116,42 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.Write($"{Offset:X8}: TLV Tag={Tag:X2} Content={BitConverter.ToString(Payload.Span[..Payload.Length].ToArray()).Replace('-', ' ')}");
+        writer.Write($"{Offset:X8}: TLV Tag={Tag:X2} Len={Payload.Length:X2} Content={BitConverter.ToString(Payload.Span[..Math.Min(14, Payload.Length)].ToArray()).Replace('-', ' ')}");
+
+        for (int i = 14; i < Payload.Length; i += 16)
+        {
+          var length = Math.Min(16, Payload.Length - i);
+          writer.WriteLine();
+          // The payload begins behind the tag and the length byte, so its offset is two behind the offset of the record.
+          writer.Write($"          {Offset + 2 + i:X8}: {BitConverter.ToString(Payload.Span.Slice(i, length).ToArray()).Replace('-', ' ')}");
+        }
+
+        if (Text is not null)
+          writer.Write($" (\"{Text}\")");
+        writer.WriteLine();
+      }
+    }
+
+    /// <summary>A TLV record whose tag consists of two bytes and whose length is stored in one byte.</summary>
+    public record TwoByteTLVRecord : TLVRecord
+    {
+      /// <summary>Gets the second byte of the two-byte tag.</summary>
+      public required byte SecondTag { get; init; }
+
+      /// <inheritdoc/>
+      public override int NextOffset => Offset + 3 + Payload.Length;
+
+      /// <inheritdoc/>
+      public override void Dump(TextWriter writer)
+      {
+        writer.Write($"{Offset:X8}: TLV Tag={Tag:X2} {SecondTag:X2} Len={Payload.Length:X2} Content={BitConverter.ToString(Payload.Span[..Math.Min(14, Payload.Length)].ToArray()).Replace('-', ' ')}");
+
+        for (int i = 14; i < Payload.Length; i += 16)
+        {
+          var length = Math.Min(16, Payload.Length - i);
+          writer.WriteLine();
+          writer.Write($"          {Offset + 3 + i:X8}: {BitConverter.ToString(Payload.Span.Slice(i, length).ToArray()).Replace('-', ' ')}");
+        }
 
         if (Text is not null)
           writer.Write($" (\"{Text}\")");
@@ -145,6 +180,29 @@ namespace Altaxo.Serialization.Origin.Opju
         if (Text is not null)
           writer.Write($" (\"{Text}\")");
         writer.WriteLine();
+      }
+    }
+
+    /// <summary>A dates record with a three-byte repeated prefix and a literal remainder.</summary>
+    public record RepeatedPrefixDatesRecord : TLVRecord
+    {
+      /// <inheritdoc/>
+      public override int NextOffset => Offset + 1 + Payload.Length;
+
+      /// <summary>Expands the recorded prefix and literal bytes into the two date values.</summary>
+      internal byte[] DecodeDates()
+      {
+        var encoded = Payload.Span;
+        var decoded = new byte[16];
+        decoded.AsSpan(0, 3).Fill(encoded[1]);
+        encoded.Slice(3, 13).CopyTo(decoded.AsSpan(3));
+        return decoded;
+      }
+
+      /// <inheritdoc/>
+      public override void Dump(TextWriter writer)
+      {
+        writer.WriteLine($"{Offset:X8}: TLV Tag={Tag:X2} Content={BitConverter.ToString(Payload.ToArray()).Replace('-', ' ')} (repeated-prefix dates)");
       }
     }
 
@@ -179,6 +237,16 @@ namespace Altaxo.Serialization.Origin.Opju
 
     /// <summary>A separator region containing the 0x0A record marker.</summary>
     public record Separator000ARecord : UnknownRegionRecord
+    {
+    }
+
+    /// <summary>The unresolved four-byte prefix preceding an observed graph property block.</summary>
+    public record GraphPropertyBlockPrefixRecord : UnknownRegionRecord
+    {
+    }
+
+    /// <summary>A region which is used for padding.</summary>
+    public record PaddingRecord : UnknownRegionRecord
     {
     }
 
@@ -220,6 +288,11 @@ namespace Altaxo.Serialization.Origin.Opju
       public required ValueBlockItemDescriptor Item { get; init; }
       /// <summary>Gets the number of items stored in the block.</summary>
       public required uint ItemCount { get; init; }
+
+      /// <summary>Gets whether the records behind the block carry the string pool of the column. A text/numeric
+      /// block of a column without such a pool writes its strings into the block itself instead of referencing
+      /// them.</summary>
+      public bool HasStringPool { get; init; } = true;
 
       /// <summary>Gets a one-line view of the item type and the item count for the debugger.</summary>
       private string DebuggerDisplay => $"VALUEBLOCK Offs={Offset:X}, L={Payload.Length:X}, Items={Item.ItemType}, Count={ItemCount}";
@@ -400,6 +473,18 @@ namespace Altaxo.Serialization.Origin.Opju
       /// more than the length of its content; a window description declares the length of its content exactly.</summary>
       public required int DeclaredLength { get; init; }
 
+      /// <summary>The bytes of the length field as they stand in the file. A record that is framed without a length
+      /// field of its own holds none.</summary>
+      public required ReadOnlyMemory<byte> LengthBytes { get; init; }
+
+      /// <summary>The length as it is dumped: the bytes of a multi byte length field with the decoded value behind
+      /// them, or the decoded value alone when the field is a single byte.</summary>
+      protected string LengthDescription =>
+        LengthBytes.Length > 1 ? $"{ToHex(LengthBytes.Span)} ({DeclaredLength:X})" : $"{DeclaredLength:X2}";
+
+      /// <summary>The heading the field in front of the child records is dumped under.</summary>
+      protected virtual string SubHeaderHeading => "SubHeader";
+
       /// <summary>The offset of the first child record, i.e. the offset directly behind the sub-header.</summary>
       public int FirstChildOffset => ContentEnd - Payload.Length + SubHeader.Length;
 
@@ -409,14 +494,23 @@ namespace Altaxo.Serialization.Origin.Opju
       public override int NextOffset => ContentEnd;
 
       /// <summary>
-      /// Dumps the record and, indented below it, its child records to the specified writer.
+      /// Dumps the record, the field in front of its child records and, indented below it, its child records.
       /// </summary>
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: PARENT Tag={Tag:X2} DeclaredLength={DeclaredLength:X2} Content={ContentEnd - Payload.Length:X8}..{ContentEnd:X8} SubHeader={BitConverter.ToString(SubHeader.Span[..Math.Min(8, SubHeader.Length)].ToArray()).Replace('-', ' ')} Children={Children.Count}");
+        writer.WriteLine($"{Offset:X8}: PARENT Tag={Tag:X2} Len={LengthDescription} Children={Children.Count}");
+        DumpSubHeader(writer);
         foreach (var child in Children)
-          DumpNested(writer, child, "          ");
+          DumpNested(writer, child, NestedIndent);
+      }
+
+      /// <summary>Writes the field in front of the child records as an indented line of its own, introduced by its offset.</summary>
+      /// <param name="writer">The writer.</param>
+      protected void DumpSubHeader(TextWriter writer)
+      {
+        if (!SubHeader.IsEmpty)
+          writer.WriteLine($"{NestedIndent}{ContentEnd - Payload.Length:X8}: {SubHeaderHeading}={ToHex(SubHeader.Span)}");
       }
 
 
@@ -426,7 +520,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="allowTrailingUnknownBytes">Whether an unframed remainder is retained as an unknown region.</param>
       /// <param name="lengthCountsContentExactly">Whether the declared length counts the content exactly, instead of
       /// counting one byte more than the content as the length of an unnamed parent record does.</param>
-      public static (int Offset, byte Tag, int DeclaredLength, ReadOnlyMemory<byte> Payload, ReadOnlyMemory<byte> SubHeader, int ContentEnd, List<IRecord> Children) ReadParts(byte[] data, int offset, bool allowTrailingUnknownBytes = false, bool lengthCountsContentExactly = false)
+      public static (int Offset, byte Tag, int DeclaredLength, ReadOnlyMemory<byte> LengthBytes, ReadOnlyMemory<byte> Payload, ReadOnlyMemory<byte> SubHeader, int ContentEnd, List<IRecord> Children) ReadParts(byte[] data, int offset, bool allowTrailingUnknownBytes = false, bool lengthCountsContentExactly = false)
       {
         if (!(offset + 2 <= data.Length))
           throw new InvalidDataException($"The parent TLV record at offset {offset:X} is truncated.");
@@ -489,22 +583,11 @@ namespace Altaxo.Serialization.Origin.Opju
 
           behindBreaker = false;
 
-          // A few projects write a child whose tag does not fit into one byte: the tags C0 and C1 are followed by a
-          // second tag byte and a one byte length, e.g. C0 35 02 5F 41 for the name _A in front of the descriptor of
-          // the dataset A250. Nothing else is known about these records, so they are only framed by their length and
-          // kept as an unknown region. The run is resumed behind them only when the bytes behind them are the
-          // beginning of the next child, so an opaque region is never mistaken for such a record.
-          if (data[startOfChildren] is >= 0xC0 and <= 0xC3 && startOfChildren + 3 < payloadEndOffset)
+          if (TryReadTwoByteTLVRecord(data, startOfChildren, payloadEndOffset, out var twoByteRecord))
           {
-            int framedLength = 3 + data[startOfChildren + 2];
-            int behindFramed = startOfChildren + framedLength;
-            if (behindFramed <= payloadEndOffset &&
-                (behindFramed == payloadEndOffset || IsValidTLVTag(data[behindFramed])))
-            {
-              children.Add(new UnknownRegionRecord { Offset = startOfChildren, Payload = new ReadOnlyMemory<byte>(data, startOfChildren, framedLength) });
-              startOfChildren = behindFramed;
-              continue;
-            }
+            children.Add(twoByteRecord);
+            startOfChildren = twoByteRecord.NextOffset;
+            continue;
           }
 
           if (!IsValidTLVTag(data[startOfChildren]))
@@ -524,8 +607,15 @@ namespace Altaxo.Serialization.Origin.Opju
             continue;
           }
 
-          // A child whose declared length reaches behind the buffer can not be read as a record. It is treated like a
-          // child that reaches behind the parent, because it can be a child that was written without its length byte.
+          // The observed compact date encoding starts with C0 rather than an ordinary length byte.
+          if (allowTrailingUnknownBytes && TryReadRepeatedPrefixDates(data, startOfChildren, payloadEndOffset, out var compactDates))
+          {
+            children.Add(compactDates);
+            startOfChildren = compactDates.NextOffset;
+            continue;
+          }
+
+          // A child whose declared length reaches behind the buffer cannot be read as a record.
           var child = startOfChildren + 2 < data.Length && startOfChildren + 2 + data[startOfChildren + 1] <= data.Length
             ? CreateTLVRecord(data, startOfChildren, byte.MaxValue)
             : null;
@@ -533,16 +623,6 @@ namespace Altaxo.Serialization.Origin.Opju
           {
             if (!allowTrailingUnknownBytes)
               throw new InvalidDataException($"The child TLV record at offset {startOfChildren:X} of the parent TLV record at offset {offset:X} reaches behind the parent record.");
-
-            // A child that reaches behind the parent can also be a child that was written without its length byte:
-            // its first content byte is then mistaken for the length byte. When the content length of such a child is
-            // known, it is framed by that length instead of being given up as an opaque region.
-            if (TryReadChildWithoutLengthByte(data, startOfChildren, payloadEndOffset, out var childWithoutLength))
-            {
-              children.Add(childWithoutLength);
-              startOfChildren = childWithoutLength.NextOffset;
-              continue;
-            }
 
             // Some descriptions hold a child whose length does not describe its own content. The bytes are kept as
             // an unknown region and the run is resumed behind them instead of giving up on the whole remainder.
@@ -564,7 +644,7 @@ namespace Altaxo.Serialization.Origin.Opju
           children.Add(tail);
         }
 
-        return (offset, tag, (int)declaredLength, payload, subheader, payloadEndOffset, children);
+        return (offset, tag, (int)declaredLength, new ReadOnlyMemory<byte>(data, offset + 1, payloadOffset - offset - 1), payload, subheader, payloadEndOffset, children);
       }
 
       /// <summary>Finds the offset at which the run of child records can be resumed after an unusable child record.</summary>
@@ -600,52 +680,26 @@ namespace Altaxo.Serialization.Origin.Opju
         return best;
       }
 
-      /// <summary>Frames a child record that is written without its length byte, if the length of its content is known.</summary>
-      /// <param name="data">The complete project bytes.</param>
-      /// <param name="offset">The offset of the child record.</param>
-      /// <param name="payloadEndOffset">The offset the parent record ends at.</param>
-      /// <param name="child">The framed child record.</param>
-      /// <returns><see langword="true"/> when the child could be framed.</returns>
-      /// <remarks>
-      /// The only known case is the dates child with tag <c>0x86</c> of a window description: some projects write the
-      /// date values directly behind the tag, so the first mantissa byte of the creation date is mistaken for the length
-      /// byte and the declared length reaches far behind the description. The content of this child is one or two
-      /// little-endian date values, i.e. 16 or 8 bytes long. The child is accepted only when its content ends within the
-      /// description, when it holds plausible date values, and when the bytes behind it begin the next child record,
-      /// i.e. hold a valid tag, the <c>C0 FF</c> marker, or the end of the description.
-      /// </remarks>
-      static bool TryReadChildWithoutLengthByte(byte[] data, int offset, int payloadEndOffset, out TLVRecord child)
+      /// <summary>Frames the observed compact form of a window's creation and modification dates.</summary>
+      /// <remarks>C0 repeats the following byte three times; 0D counts the thirteen literal bytes that follow.</remarks>
+      static bool TryReadRepeatedPrefixDates(byte[] data, int offset, int payloadEndOffset, out RepeatedPrefixDatesRecord child)
       {
         child = null!;
-
-        if (data[offset] != 0x86)
+        int end = Math.Min(payloadEndOffset, data.Length);
+        int behind = offset + 17;
+        if (behind > end || data[offset] != 0x86 || data[offset + 1] != 0xC0 || data[offset + 3] != 0x0D)
           return false;
 
-        // The description boundary can reach behind the buffer when the buffer holds only the description itself.
-        int end = Math.Min(payloadEndOffset, data.Length);
+        if (behind < end && !IsValidTLVTag(data[behind]) &&
+            !(behind + 1 < end && data[behind] == 0xC0 && data[behind + 1] == 0xFF))
+          return false;
 
-        foreach (int contentLength in new[] { 0x10, 8 })
-        {
-          int behind = offset + 1 + contentLength;
-          if (behind > end)
-            continue;
+        var candidate = new RepeatedPrefixDatesRecord { Offset = offset, Tag = 0x86, Payload = new ReadOnlyMemory<byte>(data, offset + 1, 16) };
+        if (!HoldsPlausibleOriginDates(candidate.DecodeDates(), 0, 16))
+          throw new InvalidDataException($"The compact dates record at offset {offset:X} holds an implausible date value.");
 
-          if (behind < end)
-          {
-            bool nextChildBegins = IsValidTLVTag(data[behind]) ||
-                                   (behind + 1 < end && data[behind] == 0xC0 && data[behind + 1] == 0xFF);
-            if (!nextChildBegins)
-              continue;
-          }
-
-          if (!HoldsPlausibleOriginDates(data, offset + 1, contentLength))
-            continue;
-
-          child = new ImplicitLengthTLVRecord { Offset = offset, Tag = 0x86, Payload = new ReadOnlyMemory<byte>(data, offset + 1, contentLength) };
-          return true;
-        }
-
-        return false;
+        child = candidate;
+        return true;
       }
 
       /// <summary>Reads a parent record and its child records at the specified file offset.</summary>
@@ -654,12 +708,13 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <returns>The parsed parent record.</returns>
       public static ParentRecord Read(byte[] data, int offset)
       {
-        var (offs, tag, declaredLength, payload, subheader, contentEnd, children) = ReadParts(data, offset);
+        var (offs, tag, declaredLength, lengthBytes, payload, subheader, contentEnd, children) = ReadParts(data, offset);
         return new ParentRecord
         {
           Offset = offs,
           Tag = tag,
           DeclaredLength = declaredLength,
+          LengthBytes = lengthBytes,
           Payload = payload,
           SubHeader = subheader,
           ContentEnd = contentEnd,
@@ -701,15 +756,19 @@ namespace Altaxo.Serialization.Origin.Opju
       private string DebuggerDisplay => $"WIN Offs={Offset:X}, Tag={Tag:X2}, L={DeclaredLength:X2}, Name={Name}, Children={Children.Count}";
 
       /// <summary>
-      /// Dumps the record and, indented below it, its child records to the specified writer.
+      /// Dumps the record, its name field and, indented below it, its child records.
       /// </summary>
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: WINDOW Tag={Tag:X2} DeclaredLength={DeclaredLength:X2} Name=\"{Name}\" Children={Children.Count}");
+        writer.WriteLine($"{Offset:X8}: WINDOW Tag={Tag:X2} Len={LengthDescription} Name=\"{Name}\" Children={Children.Count}");
+        DumpSubHeader(writer);
         foreach (var child in Children)
-          DumpNested(writer, child, "          ");
+          DumpNested(writer, child, NestedIndent);
       }
+
+      /// <summary>The field in front of the child records of a window description holds the name of the window.</summary>
+      protected override string SubHeaderHeading => "NameField";
 
       /// <summary>Reads a window description and its child records at the specified file offset.</summary>
       /// <param name="data">The complete project bytes.</param>
@@ -756,6 +815,7 @@ namespace Altaxo.Serialization.Origin.Opju
           Offset = parts.Offset,
           Tag = parts.Tag,
           DeclaredLength = parts.DeclaredLength,
+          LengthBytes = parts.LengthBytes,
           Payload = parts.Payload,
           SubHeader = parts.SubHeader,
           ContentEnd = parts.ContentEnd,
@@ -818,6 +878,20 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <inheritdoc/>
       public override string IntermediateDump =>
         $"WORKSHEETLAYOUTSETTINGS CompressedLength={CompressedData.Length:X} UncompressedLength={UncompressedLength:X} NextOffset={NextOffset:X8}";
+    }
+
+    /// <summary>A compressed graph settings block beginning with tag 81 and two variable-length byte counts.</summary>
+    public sealed record GraphCompressedSettingsRecord : UnknownRegionRecord
+    {
+      /// <summary>Gets the advertised decompressed byte count.</summary>
+      public required uint UncompressedLength { get; init; }
+
+      /// <summary>Gets the raw LZ4 bytes, excluding the tag, counts and following padding.</summary>
+      public required ReadOnlyMemory<byte> CompressedData { get; init; }
+
+      /// <inheritdoc/>
+      public override string IntermediateDump =>
+        $"GRAPHCOMPRESSEDSETTINGS CompressedLength={CompressedData.Length:X} UncompressedLength={UncompressedLength:X} NextOffset={NextOffset:X8}";
     }
 
     /// <summary>The fixed worksheet page trailer preceding the separator and column designations.</summary>
@@ -1026,8 +1100,13 @@ namespace Altaxo.Serialization.Origin.Opju
       }
     }
 
+    /// <summary>The indent the lines of a record nested inside another record get.</summary>
+    /// <remarks>The indent is the width of the offset prefix of a dump line, so that the offsets of nested records
+    /// and of the continuation lines of a long payload stay aligned.</remarks>
+    const string NestedIndent = "          ";
+
     /// <summary>Dumps a record nested inside another record, shifting every line of its output by the given indent.</summary>
-    private static void DumpNested(TextWriter writer, IRecord record, string indent)
+    static void DumpNested(TextWriter writer, IRecord record, string indent)
     {
       var nested = new StringWriter();
       record.Dump(nested);
@@ -1038,6 +1117,10 @@ namespace Altaxo.Serialization.Origin.Opju
           writer.WriteLine(indent + text);
       }
     }
+
+    /// <summary>Formats bytes as the space separated hexadecimal pairs the record dumps use.</summary>
+    /// <param name="bytes">The bytes to format.</param>
+    static string ToHex(ReadOnlySpan<byte> bytes) => BitConverter.ToString(bytes.ToArray()).Replace('-', ' ');
 
   }
 }

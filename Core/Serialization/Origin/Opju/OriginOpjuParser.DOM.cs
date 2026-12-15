@@ -40,6 +40,9 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <summary>Maps a book name to the sheets of that book that are being filled while its datasets are read.</summary>
     private Dictionary<string, BookBuilder> _bookBuilders = new(StringComparer.Ordinal);
 
+    /// <summary>Dataset columns whose worksheet ownership is not confirmed by a window sheet description.</summary>
+    internal List<SpreadColumn> UnresolvedDatasets { get; } = [];
+
     /// <summary>Maps a matrix name to the matrix that was created for it.</summary>
     private Dictionary<string, Matrix> _matricesByName = new(StringComparer.Ordinal);
 
@@ -76,6 +79,8 @@ namespace Altaxo.Serialization.Origin.Opju
 
     /// <summary>Adds the window a description describes to the DOM, or refines the object that the datasets of the window already created.</summary>
     /// <param name="windowRecord">The description of the window.</param>
+    /// <returns>The DOM object of the window, or <see langword="null"/> when the description does not describe a
+    /// window that is transferred into the object model.</returns>
     /// <remarks>
     /// <para>
     /// Which kind of window a description describes follows from the child record that names the application which
@@ -99,11 +104,16 @@ namespace Altaxo.Serialization.Origin.Opju
     /// the long name of a window in Findings.md.
     /// </para>
     /// </remarks>
-    /// <exception cref="InvalidDataException">The description holds no application marker or holds it more than once,
+    /// <exception cref="InvalidDataException">The description holds the application marker more than once,
     /// the marker does not have one of the known shapes, or the dates of the window do not have the described shape.</exception>
-    public void ParseWindowRecordToDOM(WindowRecord windowRecord)
+    public Window? ParseWindowRecordToDOM(WindowRecord windowRecord)
     {
       var kind = ReadWindowKind(windowRecord);
+
+      // A window whose kind stays unresolved, such as the master page of a layout, is not transferred into the
+      // object model; only its description record is kept.
+      if (kind == WindowKind.Other)
+        return null;
 
       Window window;
       switch (kind)
@@ -140,6 +150,8 @@ namespace Altaxo.Serialization.Origin.Opju
       window.Name = windowRecord.Name;
       window.DescriptionRecord = windowRecord;
       ReadWindowDates(windowRecord, window);
+
+      return window;
     }
 
     /// <summary>Returns the kind of window that the description describes, taken from its marker.</summary>
@@ -156,8 +168,7 @@ namespace Altaxo.Serialization.Origin.Opju
     /// already known matrix is a matrix, every other window with an application marker holds the columns of a book.
     /// </para>
     /// </remarks>
-    /// <exception cref="InvalidDataException">The description holds the application marker more than once, or it
-    /// holds neither the application marker nor a graph template marker.</exception>
+    /// <exception cref="InvalidDataException">The description holds the application marker more than once.</exception>
     WindowKind ReadWindowKind(WindowRecord window)
     {
       TLVRecord? applicationMarker = null;
@@ -180,8 +191,10 @@ namespace Altaxo.Serialization.Origin.Opju
 
       if (applicationMarker is null)
       {
+        // A window description without any marker describes a window that is not transferred into the object model,
+        // for example the master page of a layout; its kind stays unresolved.
         if (templateMarker is null)
-          throw new InvalidDataException($"The window description at offset {window.Offset:X} does not hold the application marker of the application that wrote the project.");
+          return WindowKind.Other;
 
         return WindowKind.Graph;
       }
@@ -202,10 +215,10 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <remarks>
     /// The dates are the only timestamps of the window that stand inside its description. They are held by the child
     /// with tag <c>0x86</c>, which announces the creation date and, in 253 of the 257 descriptions, the modification
-    /// date as well; the graphs of the corpus hold them in a child with tag <c>0x85</c> behind a one byte prefix. In
-    /// two descriptions the child is written without its length byte; those children are framed by their known content
-    /// length already when the description is read, see <see cref="ParentRecord.ReadParts"/>.
-    /// Some worksheet and graph descriptions have an immediately following tag-85 settings payload of length 13,
+    /// date as well; the graphs of the corpus hold them in a child with tag <c>0x85</c> behind a one byte prefix. An
+    /// additional graph form uses tag <c>0x84</c> with the two-byte prefix <c>01 80</c>. Some descriptions use a
+    /// repeated-byte prefix for the first three date bytes, framed by <see cref="ParentRecord.ReadParts"/>.
+    /// Some worksheet and graph descriptions have an immediately following tag-85 settings payload of length 13 or 8,
     /// not a second date; see <see cref="IsSettingsPayloadBehindDates"/>.
     /// </remarks>
     /// <exception cref="InvalidDataException">The description holds the dates more than once, or the dates record has
@@ -215,11 +228,12 @@ namespace Altaxo.Serialization.Origin.Opju
       TLVRecord? dates = null;
       foreach (var child in window.Children.OfType<TLVRecord>())
       {
-        if (child.Tag is not (0x86 or 0x85) || child.Payload.Length < 8)
+        bool isGraphDateRecord = IsGraphWindowDatesRecord(child);
+        if ((child.Tag is not (0x86 or 0x85) && !isGraphDateRecord) || child.Payload.Length < 8)
           continue;
 
         // The extended marker of a graph template shares the tag of the dates of a graph.
-        if (IsGraphTemplateMarker(child))
+        if (!isGraphDateRecord && IsGraphTemplateMarker(child))
           continue;
 
         // The settings payload that some worksheets and graphs store directly behind their timestamps shares the tag.
@@ -235,12 +249,14 @@ namespace Altaxo.Serialization.Origin.Opju
       if (dates is null)
         return;
 
-      var payload = dates.Payload.Span;
+      var payload = dates is RepeatedPrefixDatesRecord compactDates ? compactDates.DecodeDates().AsSpan() : dates.Payload.Span;
       int offset;
       if (dates.Tag == 0x86 && (payload.Length == 8 || payload.Length == 0x10))
         offset = 0;
       else if (dates.Tag == 0x85 && (payload.Length == 0x11 || payload.Length == 9))
         offset = 1;
+      else if (IsGraphWindowDatesRecord(dates))
+        offset = 2;
       else
         throw new InvalidDataException($"The dates record at offset {dates.Offset:X} of the window description at offset {window.Offset:X} has the unexpected length {payload.Length:X2}.");
 
@@ -250,20 +266,39 @@ namespace Altaxo.Serialization.Origin.Opju
         domWindow.ModificationDate = ReadOriginDate(payload[(offset + 8)..], dates);
     }
 
+    /// <summary>Recognizes the graph date child with its observed two-byte prefix and two timestamp values.</summary>
+    static bool IsGraphWindowDatesRecord(TLVRecord child)
+    {
+      var payload = child.Payload.Span;
+      return child.Tag == 0x84 && payload.Length == 0x12 && payload[0] == 0x01 && payload[1] == 0x80;
+    }
+
     /// <summary>Determines whether a child is the settings payload observed directly behind a dates record.</summary>
     /// <remarks>
-    /// Every such payload is thirteen bytes long, opens with two identical little-endian values <c>0x0258</c> and
-    /// closes with <c>00 00</c> behind which stands either <c>11</c> or <c>FC</c>. The six bytes in between hold
-    /// three little-endian values that differ from window to window, so they name no date. All seventeen occurrences
-    /// of this shape in the corpus stand directly behind a dates record, and no dates record has this shape: a dates
-    /// record with tag <c>0x85</c> is always nine or seventeen bytes long.
+    /// Every such payload opens with two identical little-endian values, which name no date, so a payload with this
+    /// prefix is never a dates record. The value itself differs from window to window (<c>0x0258</c> in most
+    /// descriptions, <c>0x04B0</c> in others). The thirteen byte shape closes with <c>00 00</c> behind which stands
+    /// either <c>11</c> or <c>FC</c>; the six bytes in between hold three little-endian values that differ from
+    /// window to window. The eight byte shape holds two further little-endian values behind the prefix. All
+    /// occurrences of these shapes in the corpus stand directly behind a dates record, and no dates record has this
+    /// shape: a dates record with tag <c>0x85</c> is always nine or seventeen bytes long.
     /// </remarks>
     static bool IsSettingsPayloadBehindDates(TLVRecord child)
     {
       var payload = child.Payload.Span;
-      return child.Tag == 0x85 && payload.Length == 13 &&
-             payload[0] == 0x58 && payload[1] == 0x02 && payload[2] == 0x58 && payload[3] == 0x02 &&
-             payload[10] == 0x00 && payload[11] == 0x00 && payload[12] is 0x11 or 0xFC;
+      if (child.Tag != 0x85 || payload.Length < 8)
+        return false;
+
+      // The settings payload opens with two identical little-endian values, which name no date.
+      if (payload[0] != payload[2] || payload[1] != payload[3])
+        return false;
+
+      // The thirteen byte shape closes with 00 00 behind which stands 11 or FC.
+      if (payload.Length == 13)
+        return payload[10] == 0x00 && payload[11] == 0x00 && payload[12] is 0x11 or 0xFC;
+
+      // The eight byte shape holds two further little-endian values behind the prefix.
+      return payload.Length == 8;
     }
 
     /// <summary>Converts the eight bytes of a little-endian Origin date value to a timestamp.</summary>
@@ -275,9 +310,8 @@ namespace Altaxo.Serialization.Origin.Opju
     /// therefore the time of day, so not only whole minutes but the seconds and their fractions are stored too. The
     /// <c>CreationDate</c> fixtures show this: the window <c>Book1</c> of <c>OneBookOneSheetTwoColumns.opju</c> holds
     /// <c>2461381.7298495369</c>, which names 17:30:59, while the application shows 17:30 for it. Most window dates are
-    /// stored to the whole second, and a double of this magnitude determines a value only to about ten microseconds, so
-    /// the sub-second digits within that noise are not meaningful and are not rounded away. A fraction far above that
-    /// noise is stored on purpose: the creation date of <c>OneWorksheetWithTwoSheets.opju</c> ends in .635 of a second.
+    /// stored to the whole second, and a double of this magnitude determines a value only to about tens of microseconds,
+    /// so the sub-second digits within that noise are not meaningful and are not rounded away.
     /// </para>
     /// <para>
     /// The value names no time zone: it is the calendar time as the application displays it, i.e. the local time of
@@ -432,7 +466,10 @@ namespace Altaxo.Serialization.Origin.Opju
       Matrix,
 
       /// <summary>A graph window.</summary>
-      Graph
+      Graph,
+
+      /// <summary>A window whose kind stays unresolved, such as the master page of a layout.</summary>
+      Other
     }
 
     /// <summary>Inserts one dataset of the data column section into the DOM.</summary>
@@ -491,6 +528,12 @@ namespace Altaxo.Serialization.Origin.Opju
         var builder = GetOrCreateBookBuilder(description.WindowName);
         var sheetPosition = builder.GetOrCreateSheetPosition(description.SheetNumber);
         var sheet = builder.Sheets[sheetPosition];
+
+        // Column names are unique within a sheet, so a dataset that announces a column name the sheet already
+        // holds is a stray duplicate and does not extend the sheet. This keeps a dataset without an at-sign
+        // suffix that sits in the region of another sheet from adding a second column of the same name.
+        if (sheet.Columns.Any(c => string.Equals(c.Name, column.Name, StringComparison.Ordinal)))
+          return;
 
         column.Index = sheet.Columns.Count;
         column.ColIndex = column.Index + 1;
@@ -558,6 +601,361 @@ namespace Altaxo.Serialization.Origin.Opju
       return builder;
     }
 
+    /// <summary>Evaluates per-cell formulas that consist of two same-sheet cell references and one arithmetic operator.</summary>
+    void ResolveWorksheetCellFormulas()
+    {
+      foreach (var book in _books)
+      {
+        foreach (var sheet in book.Sheets)
+        {
+          var columns = sheet.Columns.ToDictionary(column => column.Name, StringComparer.OrdinalIgnoreCase);
+          int remainingPasses = columns.Count;
+          bool changed;
+          do
+          {
+            changed = false;
+            foreach (var column in sheet.Columns)
+            {
+              for (int row = 0; row < column.Data.Count; ++row)
+              {
+                var cell = column.Data[row];
+                if (!cell.IsString || !TryEvaluateCellFormula(cell.AsString(), columns, column, row, out var result))
+                  continue;
+
+                column.Data[row] = result;
+                changed = true;
+              }
+            }
+          } while (changed && --remainingPasses > 0);
+        }
+      }
+    }
+
+    static bool TryEvaluateCellFormula(string expression, IReadOnlyDictionary<string, SpreadColumn> columns,
+        SpreadColumn formulaColumn, int formulaRow, out Variant result)
+    {
+      var activeCells = new HashSet<(SpreadColumn Column, int Row)> { (formulaColumn, formulaRow) };
+      return TryEvaluateCellFormula(expression, columns, activeCells, out result);
+    }
+
+    static bool TryEvaluateCellFormula(string expression, IReadOnlyDictionary<string, SpreadColumn> columns,
+        HashSet<(SpreadColumn Column, int Row)> activeCells, out Variant result)
+    {
+      result = default;
+      if (expression.Length < 2 || expression[0] != '=')
+        return false;
+
+      int position = 1;
+      if (!TryParseFormulaSum(expression, ref position, columns, activeCells, out var numericResult))
+        return false;
+      SkipFormulaWhitespace(expression, ref position);
+      if (position != expression.Length)
+        return false;
+
+      if (numericResult.HasValue)
+        result = new Variant(numericResult.Value);
+      return true;
+    }
+
+    static bool TryParseFormulaSum(string expression, ref int position,
+        IReadOnlyDictionary<string, SpreadColumn> columns, HashSet<(SpreadColumn Column, int Row)> activeCells, out double? value)
+    {
+      if (!TryParseFormulaProduct(expression, ref position, columns, activeCells, out value))
+        return false;
+
+      while (true)
+      {
+        SkipFormulaWhitespace(expression, ref position);
+        if (position >= expression.Length || expression[position] is not ('+' or '-'))
+          return true;
+
+        char operation = expression[position++];
+        if (!TryParseFormulaProduct(expression, ref position, columns, activeCells, out var right))
+          return false;
+        value = value.HasValue && right.HasValue
+          ? operation == '+' ? value.Value + right.Value : value.Value - right.Value
+          : null;
+      }
+    }
+
+    static bool TryParseFormulaProduct(string expression, ref int position,
+        IReadOnlyDictionary<string, SpreadColumn> columns, HashSet<(SpreadColumn Column, int Row)> activeCells, out double? value)
+    {
+      if (!TryParseFormulaUnary(expression, ref position, columns, activeCells, out value))
+        return false;
+
+      while (true)
+      {
+        SkipFormulaWhitespace(expression, ref position);
+        if (position >= expression.Length || expression[position] is not ('*' or '/'))
+          return true;
+
+        char operation = expression[position++];
+        if (!TryParseFormulaUnary(expression, ref position, columns, activeCells, out var right))
+          return false;
+        value = value.HasValue && right.HasValue
+          ? operation == '*' ? value.Value * right.Value : value.Value / right.Value
+          : null;
+      }
+    }
+
+    static bool TryParseFormulaUnary(string expression, ref int position,
+        IReadOnlyDictionary<string, SpreadColumn> columns, HashSet<(SpreadColumn Column, int Row)> activeCells, out double? value)
+    {
+      SkipFormulaWhitespace(expression, ref position);
+      if (position < expression.Length && expression[position] is '+' or '-')
+      {
+        char sign = expression[position++];
+        if (!TryParseFormulaUnary(expression, ref position, columns, activeCells, out value))
+          return false;
+        if (sign == '-' && value.HasValue)
+          value = -value.Value;
+        return true;
+      }
+
+      return TryParseFormulaPower(expression, ref position, columns, activeCells, out value);
+    }
+
+    static bool TryParseFormulaPower(string expression, ref int position,
+        IReadOnlyDictionary<string, SpreadColumn> columns, HashSet<(SpreadColumn Column, int Row)> activeCells, out double? value)
+    {
+      if (!TryParseFormulaPrimary(expression, ref position, columns, activeCells, out value))
+        return false;
+
+      SkipFormulaWhitespace(expression, ref position);
+      if (position < expression.Length && expression[position] == '^')
+      {
+        ++position;
+        if (!TryParseFormulaUnary(expression, ref position, columns, activeCells, out var exponent))
+          return false;
+        value = value.HasValue && exponent.HasValue ? Math.Pow(value.Value, exponent.Value) : null;
+      }
+      return true;
+    }
+
+    static bool TryParseFormulaPrimary(string expression, ref int position,
+        IReadOnlyDictionary<string, SpreadColumn> columns, HashSet<(SpreadColumn Column, int Row)> activeCells, out double? value)
+    {
+      SkipFormulaWhitespace(expression, ref position);
+      value = null;
+      if (position >= expression.Length)
+        return false;
+
+      if (expression[position] == '(')
+      {
+        ++position;
+        if (!TryParseFormulaSum(expression, ref position, columns, activeCells, out value))
+          return false;
+        SkipFormulaWhitespace(expression, ref position);
+        if (position >= expression.Length || expression[position++] != ')')
+          return false;
+        return true;
+      }
+
+      if (TryParseFormulaFunction(expression, ref position, columns, activeCells, out value) ||
+          TryReadFormulaCellReference(expression, ref position, columns, activeCells, out value))
+        return true;
+
+      int start = position;
+      bool hasDigit = false;
+      while (position < expression.Length && expression[position] is >= '0' and <= '9')
+      {
+        hasDigit = true;
+        ++position;
+      }
+      if (position < expression.Length && expression[position] == '.')
+      {
+        ++position;
+        while (position < expression.Length && expression[position] is >= '0' and <= '9')
+        {
+          hasDigit = true;
+          ++position;
+        }
+      }
+      if (hasDigit && position < expression.Length && expression[position] is 'e' or 'E')
+      {
+        int exponentStart = ++position;
+        if (position < expression.Length && expression[position] is '+' or '-')
+          ++position;
+        int exponentDigits = position;
+        while (position < expression.Length && expression[position] is >= '0' and <= '9')
+          ++position;
+        if (position == exponentDigits)
+          position = exponentStart - 1;
+      }
+
+      if (!hasDigit || !double.TryParse(expression.AsSpan(start, position - start), NumberStyles.Float,
+          CultureInfo.InvariantCulture, out double number))
+        return false;
+      value = number;
+      return true;
+    }
+
+    static bool TryParseFormulaFunction(string expression, ref int position,
+        IReadOnlyDictionary<string, SpreadColumn> columns, HashSet<(SpreadColumn Column, int Row)> activeCells, out double? value)
+    {
+      value = null;
+      int start = position;
+      while (position < expression.Length && expression[position] is >= 'A' and <= 'Z' or >= 'a' and <= 'z')
+        ++position;
+      if (position == start)
+        return false;
+
+      var functionName = expression[start..position];
+      SkipFormulaWhitespace(expression, ref position);
+      if (!string.Equals(functionName, "log", StringComparison.OrdinalIgnoreCase) ||
+          position >= expression.Length || expression[position++] != '(')
+      {
+        position = start;
+        return false;
+      }
+
+      if (!TryParseFormulaSum(expression, ref position, columns, activeCells, out var argument))
+      {
+        position = start;
+        return false;
+      }
+      SkipFormulaWhitespace(expression, ref position);
+      if (position >= expression.Length || expression[position++] != ')')
+      {
+        position = start;
+        return false;
+      }
+
+      value = argument.HasValue ? Math.Log10(argument.Value) : null;
+      return true;
+    }
+
+    static bool TryReadFormulaCellReference(string expression, ref int position,
+        IReadOnlyDictionary<string, SpreadColumn> columns, HashSet<(SpreadColumn Column, int Row)> activeCells, out double? value)
+    {
+      value = null;
+      int start = position;
+      if (position < expression.Length && expression[position] == '$')
+        ++position;
+      int columnStart = position;
+      while (position < expression.Length && expression[position] is >= 'A' and <= 'Z' or >= 'a' and <= 'z')
+        ++position;
+      if (position == columnStart)
+      {
+        position = start;
+        return false;
+      }
+
+      var columnName = expression[columnStart..position];
+      if (position < expression.Length && expression[position] == '$')
+        ++position;
+      int rowStart = position;
+      while (position < expression.Length && expression[position] is >= '0' and <= '9')
+        ++position;
+      if (position == rowStart ||
+          !int.TryParse(expression.AsSpan(rowStart, position - rowStart), NumberStyles.None, CultureInfo.InvariantCulture, out int rowNumber) ||
+          rowNumber < 1 || !columns.TryGetValue(columnName, out var column))
+      {
+        position = start;
+        return false;
+      }
+
+      int rowIndex = rowNumber - 1;
+      if (rowIndex >= column.Data.Count)
+        return true;
+
+      var cell = column.Data[rowIndex];
+      if (cell.IsEmpty || cell.IsString && string.IsNullOrEmpty(cell.AsString()) ||
+          cell.IsDouble && double.IsNaN(cell.AsDouble()))
+        return true;
+      if (cell.IsString)
+      {
+        var key = (column, rowIndex);
+        if (!activeCells.Add(key))
+        {
+          position = start;
+          return false;
+        }
+
+        try
+        {
+          if (!TryEvaluateCellFormula(cell.AsString(), columns, activeCells, out var nestedResult))
+          {
+            position = start;
+            return false;
+          }
+          if (nestedResult.IsDouble && !double.IsNaN(nestedResult.AsDouble()))
+            value = nestedResult.AsDouble();
+          else if (!nestedResult.IsEmpty && !(nestedResult.IsDouble && double.IsNaN(nestedResult.AsDouble())))
+          {
+            position = start;
+            return false;
+          }
+          return true;
+        }
+        finally
+        {
+          activeCells.Remove(key);
+        }
+      }
+      if (!cell.IsDouble)
+      {
+        position = start;
+        return false;
+      }
+
+      value = cell.AsDouble();
+      return true;
+    }
+
+    static void SkipFormulaWhitespace(string expression, ref int position)
+    {
+      while (position < expression.Length && char.IsWhiteSpace(expression[position]))
+        ++position;
+    }
+
+    void RetainOnlyDescribedWorksheetSheets()
+    {
+      foreach (var builder in _bookBuilders.Values)
+      {
+        if (builder.DescribedSheetNumbers.Count == 0)
+          continue;
+
+        var sheetsByNumber = builder.Sheets.ToDictionary(sheet => sheet.Number);
+        var describedSheets = new List<Sheet>(builder.DescribedSheetNumbers.Count);
+        foreach (var sheetNumber in builder.DescribedSheetNumbers)
+          if (sheetsByNumber.Remove(sheetNumber, out var sheet))
+            describedSheets.Add(sheet);
+
+        foreach (var unresolvedSheet in sheetsByNumber.Values)
+          UnresolvedDatasets.AddRange(unresolvedSheet.Columns);
+
+        builder.Sheets.Clear();
+        builder.Sheets.AddRange(describedSheets);
+      }
+    }
+
+    static bool TryReadFormulaCellReference(string expression, ref int position,
+        IReadOnlyDictionary<string, SpreadColumn> columns, out Variant value)
+    {
+      value = default;
+      int columnStart = position;
+      while (position < expression.Length && expression[position] is >= 'A' and <= 'Z' or >= 'a' and <= 'z')
+        ++position;
+      if (position == columnStart)
+        return false;
+
+      var columnName = expression[columnStart..position];
+      int rowStart = position;
+      while (position < expression.Length && expression[position] is >= '0' and <= '9')
+        ++position;
+      if (position == rowStart ||
+          !int.TryParse(expression.AsSpan(rowStart, position - rowStart), NumberStyles.None, CultureInfo.InvariantCulture, out int rowNumber) ||
+          rowNumber < 1 || !columns.TryGetValue(columnName, out var column))
+        return false;
+
+      int rowIndex = rowNumber - 1;
+      if (rowIndex < column.Data.Count)
+        value = column.Data[rowIndex];
+      return true;
+    }
+
     /// <summary>
     /// Reads the description of a dataset from the child records of the parent record that announces it.
     /// </summary>
@@ -598,21 +996,26 @@ namespace Altaxo.Serialization.Origin.Opju
       // The first byte of the descriptor announces the class of the dataset and the second its kind; further bytes
       // behind the kind are not interpreted. The formula fixtures use 11 in place of 10, and CB 11 is observed on
       // worksheet columns too. The class takes many values - the corpus holds C8, C9, CA, CB, DB, E6, E7, E8, CE
-      // and F3 - so it is not restricted; only the kind is validated.
+      // and F3 - so it is not restricted; only the kind is validated. Some projects write the kind alone, without
+      // the class byte in front of it.
       var descriptorPayload = descriptor.Payload.Span;
-      if (descriptorPayload.Length < 2)
+      if (descriptorPayload.Length < 1)
         throw new InvalidDataException($"The dataset descriptor record at offset {descriptor.Offset:X} does not have the shape of a dataset descriptor.");
 
+      byte classByte = descriptorPayload.Length >= 2 ? descriptorPayload[0] : (byte)0;
+      byte kindByte = descriptorPayload.Length >= 2 ? descriptorPayload[1] : descriptorPayload[0];
+
       bool isMatrix;
-      if (descriptorPayload[1] is 0x10 or 0x11)
+      if (kindByte is 0x10 or 0x11)
         isMatrix = false;
-      else if (descriptorPayload[0] != 0xCB && descriptorPayload[1] is 0x50 or 0x51)
+      else if (classByte != 0xCB && kindByte is 0x50 or 0x51)
         isMatrix = true;
       else
-        throw new InvalidDataException($"The dataset descriptor record at offset {descriptor.Offset:X} announces the unknown dataset kind {descriptorPayload[1]:X2}.");
+        throw new InvalidDataException($"The dataset descriptor record at offset {descriptor.Offset:X} announces the unknown dataset kind {kindByte:X2}.");
 
-      // The legacy 50 kind is shared by matrix datasets and worksheet columns with a book_column name.
-      if (descriptorPayload[0] is 0xC8 or 0xC9 && descriptorPayload[1] == 0x50 &&
+      // The legacy 50 kind is shared by matrix datasets and worksheet columns with a book_column name. Where the
+      // class byte is missing, the name decides as well.
+      if (kindByte == 0x50 && (classByte is 0xC8 or 0xC9 || descriptorPayload.Length == 1) &&
           TryReadWorksheetDatasetName(datasetName, out _, out _, out _))
         isMatrix = false;
 
@@ -671,6 +1074,14 @@ namespace Altaxo.Serialization.Origin.Opju
     /// text and a dataset descriptor follows it. The width record of that form keeps the width in front of its
     /// further properties.
     /// </para>
+    /// <para>
+    /// Two further forms of the name record are accepted. The tag <c>8C</c> is overloaded - it carries the name of a
+    /// dataset in some projects and other properties elsewhere - so a record of that tag is a name only when it holds
+    /// nothing but text and a dataset descriptor follows it. And where the record in front of a name of the tags
+    /// <c>82</c> or <c>81</c> is not a name marker, some projects pack one or two property records between the width
+    /// record and the name; the width record is then the last record in front of the name whose payload is long
+    /// enough to hold the width and its display properties.
+    /// </para>
     /// </remarks>
     static DatasetRecords? FindDatasetRecords(IReadOnlyList<IRecord> children) =>
         FindDatasetRecords(children, false) ?? FindDatasetRecords(children, true);
@@ -688,6 +1099,7 @@ namespace Altaxo.Serialization.Origin.Opju
         int widthLength = nameRecord.Tag switch { 0x97 => 1, 0x96 => 2, 0x95 => 3, _ => 0 };
         bool widthIsLeading = false;
         TLVRecord? marker = null;
+        bool scanBackwardsForWidth = false;
 
         if (nameRecord.Tag is 0x82 or 0x81)
         {
@@ -698,15 +1110,34 @@ namespace Altaxo.Serialization.Origin.Opju
 
           widthLength = markerCandidate.Tag switch { 0x91 => 1, 0x90 => 2, 0x8F => 3, 0x92 => 1, _ => 0 };
           if (widthLength == 0)
+          {
+            // The record in front of the name is not a name marker. Some projects pack one or two property records
+            // between the width record and the name record, so the width record is found by scanning back instead.
+            if (!IsDatasetNameRecord(nameRecord) || !HasDatasetDescriptorShape(children, i))
+              continue;
+
+            scanBackwardsForWidth = true;
+          }
+          else
+          {
+            // The tag 0x81 is not reserved for name records, so a run introduced by it is only accepted when the rest
+            // of the run really describes a dataset: an unbroken text name and a dataset descriptor behind it.
+            if (nameRecord.Tag == 0x81 &&
+                (!IsDatasetNameRecord(nameRecord) || !HasDatasetDescriptorShape(children, i)))
+              continue;
+
+            marker = markerCandidate;
+          }
+        }
+        else if (nameRecord.Tag == 0x8C)
+        {
+          // The tag 0x8C is overloaded: it carries the name of a dataset in some projects and other properties
+          // elsewhere. It is a name only when it holds nothing but text and a dataset descriptor follows it. The
+          // width record stands behind one or two property records, so it is found by scanning back.
+          if (!IsDatasetNameRecord(nameRecord) || !HasDatasetDescriptorShape(children, i))
             continue;
 
-          // The tag 0x81 is not reserved for name records, so a run introduced by it is only accepted when the rest
-          // of the run really describes a dataset: an unbroken text name and a dataset descriptor behind it.
-          if (nameRecord.Tag == 0x81 &&
-              (!IsDatasetNameRecord(nameRecord) || !HasDatasetDescriptorShape(children, i)))
-            continue;
-
-          marker = markerCandidate;
+          scanBackwardsForWidth = true;
         }
         else if (markerTaggedName && nameRecord.Tag is 0x91 or 0x90 or 0x8F or 0x92 && nameRecord.Payload.Length > 2)
         {
@@ -726,7 +1157,9 @@ namespace Altaxo.Serialization.Origin.Opju
           continue;
         }
 
-        int widthIndex = marker is null ? i - 1 : i - 2;
+        int widthIndex = scanBackwardsForWidth
+          ? FindWidthRecordIndexBehindName(children, i)
+          : marker is null ? i - 1 : i - 2;
         if (widthIndex < 0 || children[widthIndex] is not TLVRecord widthRecord)
           continue;
 
@@ -752,6 +1185,32 @@ namespace Altaxo.Serialization.Origin.Opju
       }
 
       return null;
+    }
+
+    /// <summary>Scans back from the name record for the width record of the dataset.</summary>
+    /// <remarks>
+    /// Some projects pack one or two property records between the width record and the name record, so the width
+    /// record does not stand directly in front of the name. It is the last record in front of the name whose
+    /// payload is long enough to hold the element width and the display properties behind it. Where the scan finds
+    /// no record of the two or three byte form, a project can keep the element width alone in a one byte record
+    /// three records in front of the name, as the dataset <c>Book1_C</c> does with the width record <c>84 01 0A</c>.
+    /// </remarks>
+    static int FindWidthRecordIndexBehindName(IReadOnlyList<IRecord> children, int nameIndex)
+    {
+      int limit = nameIndex - 3 < 0 ? 0 : nameIndex - 3;
+      for (int j = nameIndex - 1; j >= limit; --j)
+      {
+        if (children[j] is TLVRecord record && record.Payload.Length is >= 2 and <= 3)
+          return j;
+      }
+
+      // The compact form keeps the element width alone in a one byte record and packs two property records in front
+      // of the name, so the width record stands three records in front of the name. The scan above looks for the
+      // two and three byte forms only, so the one byte form is accepted behind them.
+      if (nameIndex - 3 >= 0 && children[nameIndex - 3] is TLVRecord oneByteWidth && oneByteWidth.Payload.Length == 1)
+        return nameIndex - 3;
+
+      return -1;
     }
 
     /// <summary>Reports whether the record can hold the name of a dataset: either nothing but text, or the text and
@@ -986,8 +1445,11 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <summary>Gets the book of this builder.</summary>
       public Book Book { get; }
 
-      /// <summary>Gets the sheets of the book, ordered by their sheet number.</summary>
+      /// <summary>Gets the sheets of the book, ordered by their dataset sheet number while parsing.</summary>
       public List<Sheet> Sheets { get; } = [];
+
+      /// <summary>Gets sheet identifiers in the order their window descriptions occur.</summary>
+      public List<int> DescribedSheetNumbers { get; } = [];
 
       /// <summary>Returns the position of the sheet with the given number, inserting empty sheets for the numbers that are missing.</summary>
       /// <param name="number">The one-based sheet number.</param>
@@ -1044,6 +1506,22 @@ namespace Altaxo.Serialization.Origin.Opju
       /// its datasets and has no description of its own yet.
       /// </summary>
       internal WindowRecord? DescriptionRecord;
+
+      /// <summary>
+      /// Gets or sets the bytes of the PNG preview image associated with the window, or empty when the window has
+      /// no preview image. The bytes span the complete PNG image from its signature to the end of its IEND chunk.
+      /// </summary>
+      internal ReadOnlyMemory<byte> PreviewImageBytes { get; set; }
+
+      /// <summary>Returns a read-only stream over the PNG preview image of the window.</summary>
+      /// <exception cref="InvalidOperationException">The window has no preview image.</exception>
+      protected Stream OpenPreviewImageStream()
+      {
+        if (PreviewImageBytes.IsEmpty)
+          throw new InvalidOperationException($"The window \"{Name}\" has no preview image.");
+
+        return new MemoryStream(PreviewImageBytes.ToArray());
+      }
     }
 
 
@@ -1052,6 +1530,10 @@ namespace Altaxo.Serialization.Origin.Opju
     {
       /// <summary>Gets or sets the book's sheets, addressable by their one-based sheet numbers.</summary>
       public IReadOnlyList<Sheet> Sheets { get; set; } = Array.Empty<Sheet>();
+
+      /// <summary>Returns a read-only stream over the PNG preview image associated with the book.</summary>
+      /// <exception cref="InvalidOperationException">The book has no preview image.</exception>
+      public Stream GetPreviewImageStream() => OpenPreviewImageStream();
     }
 
     /// <summary>A simple note window containing text.</summary>
@@ -1066,6 +1548,9 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <summary>A graph window.</summary>
     public class Graph : Window
     {
+      /// <summary>Returns a read-only stream over the PNG preview image associated with the graph.</summary>
+      /// <exception cref="InvalidOperationException">The graph has no preview image.</exception>
+      public Stream GetPreviewImageStream() => OpenPreviewImageStream();
     }
 
     /// <summary>Represents a matrix window containing one or more sheets.</summary>
@@ -1101,6 +1586,10 @@ namespace Altaxo.Serialization.Origin.Opju
         ActiveSheet = 0;
         Header = HeaderViewType.ColumnRow;
       }
+
+      /// <summary>Returns a read-only stream over the PNG preview image associated with the matrix.</summary>
+      /// <exception cref="InvalidOperationException">The matrix has no preview image.</exception>
+      public Stream GetPreviewImageStream() => OpenPreviewImageStream();
     }
 
 

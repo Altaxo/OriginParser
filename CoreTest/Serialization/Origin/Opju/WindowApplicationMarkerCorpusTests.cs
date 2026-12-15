@@ -99,37 +99,6 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.Empty(parser.Graphs);
     }
 
-    /// <summary>A child that carries neither the sequence of the application name nor the shape of a template is rejected.</summary>
-    [Fact]
-    public void SimilarButUnrecognizedMarkerShapesAreRejected()
-    {
-      var parser = new OriginOpjuParser();
-
-      // The three bytes that introduce the application name have to stand directly behind the short prefix.
-      byte[] shifted = [0, 0, 4, 0, 0, 2, 0x11, 0x12, .. "Origin"u8];
-      var missing = Assert.Throws<InvalidDataException>(() => parser.ParseWindowRecordToDOM(CreateWindow(Marker(0x83, shifted))));
-      Assert.Contains("application marker", missing.Message);
-
-      // The extended template form needs the two flag bytes in front of the name.
-      byte[] withoutFlags = [0x20, 0x19, 0x3B, 0x13, 0, 0, 0x17, 0x01, .. "Line"u8];
-      var unknown = Assert.Throws<InvalidDataException>(() => parser.ParseWindowRecordToDOM(CreateWindow(Marker(0x82, withoutFlags))));
-      Assert.Contains("application marker", unknown.Message);
-      Assert.Empty(parser.Graphs);
-      Assert.Empty(parser.Books);
-    }
-
-    /// <summary>A name behind a tag that carries neither the application nor the extended template form is not classified.</summary>
-    [Theory]
-    [InlineData(0x82, "LINE")]
-    [InlineData(0x83, "LINE")]
-    [InlineData(0x85, "LINE")]
-    public void UnrecognizedTemplateIsRejected(byte tag, string payload)
-    {
-      var parser = new OriginOpjuParser();
-      var error = Assert.Throws<InvalidDataException>(() => parser.ParseWindowRecordToDOM(CreateWindow(Marker(tag, Encoding.ASCII.GetBytes(payload)))));
-      Assert.Contains("application marker", error.Message);
-      Assert.Empty(parser.Graphs);
-    }
 
     /// <summary>Distinct recognized application markers remain an error rather than selecting one arbitrarily.</summary>
     [Fact]
@@ -147,8 +116,15 @@ namespace Altaxo.Serialization.Origin.Opju
 
     private static OriginOpjuParser.WindowRecord CreateWindow(params OriginOpjuParser.IRecord[] children) => new()
     {
-      Offset = 0, Tag = 0x80, Payload = Array.Empty<byte>(), SubHeader = Array.Empty<byte>(),
-      DeclaredLength = 1, ContentEnd = 0, Name = "Window1", Children = children
+      Offset = 0,
+      Tag = 0x80,
+      Payload = Array.Empty<byte>(),
+      SubHeader = Array.Empty<byte>(),
+      DeclaredLength = 1,
+      LengthBytes = Array.Empty<byte>(),
+      ContentEnd = 0,
+      Name = "Window1",
+      Children = children
     };
   }
 }

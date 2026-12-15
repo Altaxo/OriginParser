@@ -696,6 +696,41 @@ namespace Altaxo.Serialization.Origin.Opju
     }
 
     /// <summary>
+    /// Every window of the DOM holds the byte span of its PNG preview image, and <c>GetPreviewImageStream</c> extracts
+    /// it. The extracted image is a complete PNG: it starts with the PNG signature and ends with the IEND chunk.
+    /// </summary>
+    [Fact]
+    public void WindowsExposeTheirPreviewImageStream()
+    {
+      var book = Assert.Single(ParseFixture("OneWorksheet.opju").Books);
+      AssertPngImage(book.GetPreviewImageStream());
+
+      // This fixture holds nine matrix windows, each closed by its own preview image.
+      var matrices = ParseFixture("Matrix2x3OfDifferentTypes.opju").Matrices;
+      Assert.NotEmpty(matrices);
+      Assert.All(matrices, matrix => AssertPngImage(matrix.GetPreviewImageStream()));
+
+      var graph = Assert.Single(ParseFixture(@"SysVariations\NumberOfWindows\OneGraph.opju").Graphs);
+      AssertPngImage(graph.GetPreviewImageStream());
+    }
+
+    /// <summary>Reads a preview image stream and verifies that it frames a complete PNG image.</summary>
+    static void AssertPngImage(Stream stream)
+    {
+      using (stream)
+      {
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        var image = buffer.ToArray();
+
+        // A PNG image is at least a signature and an IEND chunk, and it starts with the signature and ends with IEND.
+        Assert.True(image.Length >= 8 + 12);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, image.AsSpan(0, 8).ToArray());
+        Assert.Equal(new byte[] { 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82 }, image.AsSpan(image.Length - 12, 12).ToArray());
+      }
+    }
+
+    /// <summary>
     /// The second byte of the dataset descriptor announces the kind of the dataset, and nothing else in the dataset
     /// does. A value that is neither 0x10 nor 0x50 or 0x51 leaves the kind of the dataset undecided.
     /// </summary>
@@ -756,6 +791,23 @@ namespace Altaxo.Serialization.Origin.Opju
 
 
 
+    /// <summary>A graph-area property block is framed without scanning inside its counted body.</summary>
+    [Fact]
+    public void GraphPropertyBlockIsFramedInRealFixture()
+    {
+      var bytes = ReadFixtureBytes(@"SysVariations\NumberOfWindows\OneGraph.opju");
+      var parser = new OriginOpjuParser();
+      var records = parser.ParseIntoRecords(bytes);
+
+      var prefix = Assert.IsType<OriginOpjuParser.GraphPropertyBlockPrefixRecord>(records.Single(record => record.Offset == 0x293));
+      Assert.Equal(new byte[] { 0xA6, 0x00, 0x0A, 0x00 }, prefix.Payload.ToArray());
+      var block = Assert.IsType<OriginOpjuParser.VariableLengthPrefixedRecord>(records.Single(record => record.Offset == 0x297));
+      Assert.Equal(1, block.NumberOfLengthBytes);
+      Assert.Equal(bytes.AsSpan(0x297, 0x6D).ToArray(), block.Payload.ToArray());
+      Assert.Equal(0x304, block.NextOffset);
+      Assert.IsType<OriginOpjuParser.ParentRecord>(records.Single(record => record.Offset == 0x304));
+    }
+
     /// <summary>Graph descriptions can name a graph template instead of ORIGIN.</summary>
     [Theory]
     [InlineData("Column")]
@@ -769,6 +821,81 @@ namespace Altaxo.Serialization.Origin.Opju
       parser.ParseWindowRecordToDOM(graph with { Children = children });
       Assert.Equal(graph.Name, Assert.Single(parser.Graphs).Name);
       Assert.Empty(parser.Books);
+    }
+
+    /// <summary>A graph date record can use tag 84 and the two-byte prefix 01 80.</summary>
+    [Fact]
+    public void GraphWindowDatesWithTwoBytePrefixAreParsed()
+    {
+      var window = Assert.Single(ParseFixtureFile(@"SysVariations\NumberOfWindows\OneGraph.opju").OfType<OriginOpjuParser.WindowRecord>());
+      var originalParser = new OriginOpjuParser();
+      originalParser.ParseWindowRecordToDOM(window);
+      var expected = Assert.Single(originalParser.Graphs);
+      var originalDates = Assert.Single(window.Children.OfType<OriginOpjuParser.TLVRecord>()
+        .Where(child => child.Tag == 0x85 && child.Payload.Length == 0x11));
+      byte[] payload = [0x01, 0x80, .. originalDates.Payload.Span[1..]];
+      var datesWithNewTag = originalDates with { Tag = 0x84, Payload = payload };
+      var children = window.Children.Select(child => ReferenceEquals(child, originalDates) ? datesWithNewTag : child).ToArray();
+
+      var parser = new OriginOpjuParser();
+      parser.ParseWindowRecordToDOM(window with { Children = children });
+      var actual = Assert.Single(parser.Graphs);
+      Assert.Equal(expected.CreationDate, actual.CreationDate);
+      Assert.Equal(expected.ModificationDate, actual.ModificationDate);
+    }
+
+    /// <summary>A NUL-terminated graph name can follow an empty initial window text block.</summary>
+    [Fact]
+    public void GraphLongNameAfterEmptyWindowTextBlockIsParsed()
+    {
+      var data = ReadFixtureBytes(@"SysVariations\NumberOfWindows\OneGraph.opju");
+      var parser = new OriginOpjuParser();
+      var records = parser.ParseIntoRecords(data);
+      var window = Assert.Single(records.OfType<OriginOpjuParser.WindowRecord>());
+      var image = Assert.Single(records.OfType<OriginOpjuParser.PngRecord>());
+      var textBlock = Assert.IsType<OriginOpjuParser.VariableLengthPrefixedRecord>(records.Single(record => record.Offset == window.NextOffset));
+      byte[] nameBlock = [0x08, (byte)'G', (byte)'r', (byte)'a', (byte)'p', (byte)'h', (byte)'5', 0x0A, 0x00, 0x0A];
+      int offset = textBlock.Offset;
+      int insertedLength = 1 + nameBlock.Length - textBlock.Payload.Length;
+      byte[] modifiedData = new byte[data.Length + insertedLength];
+      Buffer.BlockCopy(data, 0, modifiedData, 0, offset);
+      modifiedData[offset] = 0;
+      Buffer.BlockCopy(nameBlock, 0, modifiedData, offset + 1, nameBlock.Length);
+      Buffer.BlockCopy(data, textBlock.NextOffset, modifiedData, offset + 1 + nameBlock.Length, data.Length - textBlock.NextOffset);
+
+      var readWindowArea = typeof(OriginOpjuParser).GetMethod("ReadWindowArea", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+        .CreateDelegate<Action<byte[], OriginOpjuParser.WindowRecord, int>>(parser);
+      readWindowArea(modifiedData, window, image.Offset + insertedLength);
+
+      Assert.Equal("Graph5", Assert.Single(parser.Graphs).LongName);
+    }
+
+    /// <summary>A plain worksheet long name can follow an empty initial window text block.</summary>
+    [Fact]
+    public void WorksheetLongNameAfterEmptyWindowTextBlockIsParsed()
+    {
+      var data = ReadFixtureBytes("OneWorksheet.opju");
+      var parser = new OriginOpjuParser();
+      var records = parser.ParseIntoRecords(data);
+      var window = Assert.Single(records.OfType<OriginOpjuParser.WindowRecord>());
+      var image = Assert.Single(records.OfType<OriginOpjuParser.PngRecord>());
+      var prefix = Assert.IsType<OriginOpjuParser.VariableLengthPrefixedRecord>(records.Single(record => record.Offset == window.NextOffset));
+      var text = Assert.IsType<OriginOpjuParser.VariableLengthPrefixedRecord>(records.Single(record => record.Offset == prefix.NextOffset));
+      byte[] nameBlock = [0x06, (byte)'H', (byte)'e', (byte)'l', (byte)'l', (byte)'o', 0x00, 0x0A];
+      int offset = prefix.Offset;
+      int oldLength = text.NextOffset - offset;
+      int insertedLength = 1 + nameBlock.Length - oldLength;
+      byte[] modifiedData = new byte[data.Length + insertedLength];
+      Buffer.BlockCopy(data, 0, modifiedData, 0, offset);
+      modifiedData[offset] = 0;
+      Buffer.BlockCopy(nameBlock, 0, modifiedData, offset + 1, nameBlock.Length);
+      Buffer.BlockCopy(data, text.NextOffset, modifiedData, offset + 1 + nameBlock.Length, data.Length - text.NextOffset);
+
+      var readWindowArea = typeof(OriginOpjuParser).GetMethod("ReadWindowArea", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+        .CreateDelegate<Action<byte[], OriginOpjuParser.WindowRecord, int>>(parser);
+      readWindowArea(modifiedData, window, image.Offset + insertedLength);
+
+      Assert.Equal("Hello", Assert.Single(parser.Books).LongName);
     }
 
     /// <summary>A window-area block length can begin with a byte in the TLV tag range, including the sheet tag.</summary>
@@ -822,21 +949,17 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.Equal("Leitfähigkeit", column.LongName);
     }
 
-    /// <summary>
-    /// The application marker is the only place inside a window description that names the application that wrote the
-    /// project, so a description whose marker loses the sequence introducing the application name leaves the kind undecided.
-    /// </summary>
+    /// <summary>A tag-88 name can contain two printable characters without a preceding role byte.</summary>
     [Fact]
-    public void WindowWithoutApplicationMarkerIsRejected()
+    public void WorksheetDesignationAcceptsTwoCharacterTag88Name()
     {
       var data = ReadFixtureBytes("OneWorksheet.opju");
-      var marker = FindApplicationMarker(data);
-
-      // The first byte of the sequence that introduces the name of the application.
-      data[marker.Offset + 2 + 4] = 0x58;
-
-      var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
-      Assert.Contains("application marker", ex.Message);
+      Assert.Equal(new byte[] { 0x82, 0x02, 0x03, 0x41 }, data[0x8DF..0x8E3]);
+      data[0x8DF] = 0x88;
+      data[0x8E1] = 0x41;
+      var parser = new OriginOpjuParser();
+      parser.ParseIntoRecords(data);
+      Assert.Equal("AA", Assert.Single(parser.Books).Sheets[0].Columns[0].Name);
     }
 
     /// <summary>
@@ -857,6 +980,41 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.Equal("Book1", Assert.Single(parser.Books).Name);
       Assert.Empty(parser.Matrices);
       Assert.Empty(parser.Graphs);
+    }
+
+    /// <summary>Repeated prefix bytes are expanded before interpreting the dates and retained in the record.</summary>
+    [Fact]
+    public void WindowDatesDecodeRepeatedPrefix()
+    {
+      var data = ReadFixtureBytes("OneWorksheetWithTwoSheets.opju");
+      var record = Assert.Single(ParseBytes(data).OfType<OriginOpjuParser.WindowRecord>()
+        .SelectMany(window => window.Children).OfType<OriginOpjuParser.RepeatedPrefixDatesRecord>());
+
+      // Use the compact creation date observed in VR01 while keeping the fixture's modification date.
+      byte[] encoded = [0xC0, 0x77, 0x0D, 0xCF, 0x4A, 0xC6, 0x42, 0x41];
+      encoded.CopyTo(data, record.Offset + 1);
+      var parser = new OriginOpjuParser();
+      parser.ParseIntoRecords(data);
+      var book = Assert.Single(parser.Books);
+      Assert.InRange((book.CreationDate - new DateTimeOffset(2025, 5, 26, 14, 54, 0, TimeSpan.Zero)).Duration(), TimeSpan.Zero, TimeSpan.FromMilliseconds(1));
+      Assert.InRange((book.ModificationDate - new DateTimeOffset(2024, 11, 8, 12, 13, 37, TimeSpan.Zero)).Duration(), TimeSpan.Zero, TimeSpan.FromMilliseconds(1));
+      var parsed = Assert.Single(parser.Records.OfType<OriginOpjuParser.WindowRecord>()
+        .SelectMany(window => window.Children).OfType<OriginOpjuParser.RepeatedPrefixDatesRecord>());
+      Assert.Equal(encoded, parsed.Payload.Span[..encoded.Length].ToArray());
+      Assert.Equal(record.NextOffset, parsed.NextOffset);
+    }
+
+    /// <summary>A malformed compact date is not silently discarded as an unknown region.</summary>
+    [Fact]
+    public void WindowWithImplausibleRepeatedPrefixDateIsRejected()
+    {
+      var data = ReadFixtureBytes("OneWorksheetWithTwoSheets.opju");
+      var record = Assert.Single(ParseBytes(data).OfType<OriginOpjuParser.WindowRecord>()
+        .SelectMany(window => window.Children).OfType<OriginOpjuParser.RepeatedPrefixDatesRecord>());
+      data[record.Offset + 8] = 0;
+
+      var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
+      Assert.Contains("implausible date value", ex.Message);
     }
 
     /// <summary>

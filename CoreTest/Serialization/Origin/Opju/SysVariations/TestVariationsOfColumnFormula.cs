@@ -76,6 +76,46 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
       Assert.Null(columns[1 - columnIndex].Formula);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FormulaWithoutDesignationMarkerIsRead(bool alternateHeader)
+    {
+      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "ColumnFormula", "OneBookOneSheetTwoColumns_FormulaInA.opju");
+      var data = alternateHeader ? CreateAlternateFormulaHeader("OneBookOneSheetTwoColumns_FormulaInA.opju") : File.ReadAllBytes(path);
+      int marker = data.AsSpan().IndexOf(new byte[] { 0x82, 0x02, 0x08, 0x01, 0x99 });
+      Assert.True(marker >= 0);
+      data[marker + 3] = 0;
+      int expression = data.AsSpan().IndexOf("B*B*(B-4)"u8);
+      Assert.True(expression > 2);
+      Assert.Equal(9, data[expression - 1]);
+      data[expression - 2] = 5;
+      data[expression - 1] = 3;
+      "120"u8.CopyTo(data.AsSpan(expression));
+      // Move the existing record terminator, leaving subsequent file offsets unchanged.
+      Array.Copy(data, expression + 9, data, expression + 3, 6);
+      Array.Clear(data, expression + 9, 6);
+
+      var parser = new OriginOpjuParser(new MemoryStream(data));
+      var columns = Assert.Single(Assert.Single(parser.Books).Sheets).Columns;
+      Assert.Equal("120", columns[0].Formula);
+      Assert.Null(columns[1].Formula);
+      Assert.Equal(147, columns[0].Data[0].AsDouble());
+    }
+
+    [Fact]
+    public void MalformedFormulaWithoutDesignationMarkerIsRejected()
+    {
+      var data = CreateAlternateFormulaHeader("OneBookOneSheetTwoColumns_FormulaInA.opju");
+      int marker = data.AsSpan().IndexOf(new byte[] { 0x82, 0x02, 0x08, 0x01, 0x99 });
+      int expression = data.AsSpan().IndexOf("B*B*(B-4)"u8);
+      Assert.True(marker >= 0 && expression > 0);
+      data[marker + 3] = 0;
+      data[expression + 14] = 0;
+      var error = Assert.Throws<InvalidDataException>(() => new OriginOpjuParser(new MemoryStream(data)));
+      Assert.Contains("not terminated", error.Message);
+    }
+
     [Fact]
     public void AlternatePageHeaderDoesNotHideMalformedFormula()
     {

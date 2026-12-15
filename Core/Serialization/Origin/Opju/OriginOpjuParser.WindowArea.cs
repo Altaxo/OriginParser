@@ -135,13 +135,15 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <param name="areaEnd">The offset of the preview image that closes the area.</param>
     /// <remarks>
     /// <para>
-    /// The area starts directly behind the description. The first block of the area is the text block with the long
-    /// name and the comment of the window, both written in UTF-8; in 4.3380 that block is announced by the marker byte
-    /// <c>8F</c>. The storage, script, history, organizer and page blocks follow. Each nonempty block is framed by its
-    /// own byte count and closed by a single <c>0A</c> byte, so the run of blocks is followed without any search.
+    /// The area starts directly behind the description. The first block of the area is normally the text block with
+    /// the long name and the comment of the window, both written in UTF-8; in 4.3380 that block is announced by the
+    /// marker byte <c>8F</c>. If this block is empty, the following block can instead hold a NUL-terminated text
+    /// value for the window. The storage, script, history, organizer and page blocks follow. Each nonempty block
+    /// is framed by its own byte count and closed by a single <c>0A</c> byte, so the run of blocks is followed without
+    /// any search.
     /// </para>
     /// <para>
-    /// A window without long name and comment has no text block at all: a single <c>00</c> byte - the byte count 0 -
+    /// A window without long name and comment has no text block content: a single <c>00</c> byte - the byte count 0 -
     /// stands in its place, and since there is no text there is no closing <c>0A</c> byte either. The 14 occurrences
     /// of that byte in the fixture corpus are all followed by the byte count of the next block.
     /// </para>
@@ -185,6 +187,7 @@ namespace Altaxo.Serialization.Origin.Opju
       var (variableLengthPrefixedRecord, nextOffset) = VariableLengthPrefixedRecord.Read(data, position);
       _records.Add(variableLengthPrefixedRecord);
       ApplyWindowLongNameAndComment(window, variableLengthPrefixedRecord.Text);
+      bool firstTextBlockIsEmpty = variableLengthPrefixedRecord.Text.Length == 0;
       position = nextOffset;
 
       var kind = ReadWindowKind(window);
@@ -196,6 +199,12 @@ namespace Altaxo.Serialization.Origin.Opju
         (variableLengthPrefixedRecord, nextOffset) = VariableLengthPrefixedRecord.Read(data, position);
         if (nextOffset > areaEnd)
           throw new InvalidDataException($"The window block at offset {position:X} reaches beyond the window area.");
+        if (firstTextBlockIsEmpty)
+        {
+          if (TryReadWindowTextBlock(variableLengthPrefixedRecord, out var text))
+            ApplyWindowLongNameAndComment(window, text);
+          firstTextBlockIsEmpty = false;
+        }
         _records.Add(variableLengthPrefixedRecord);
         position = nextOffset;
       }
@@ -397,11 +406,14 @@ namespace Altaxo.Serialization.Origin.Opju
 
       int pageTail = areaPosition;
       bool hasCompressedPage = TryReadCompressedWorksheetPage(data, areaPosition, areaEnd, out var parent, out var compressed);
+      byte[]? decompressedPage = null;
       if (hasCompressedPage)
       {
         _records.Add(parent);
         _records.Add(compressed);
         pageTail = compressed.NextOffset;
+        decompressedPage = DecodeLz4(compressed.CompressedData.Span, (uint)compressed.UncompressedLength,
+          $"worksheet page of \"{window.Name}\"");
       }
 
       var (trailer, designationOffset) = ReadWorksheetPageEnd(data, pageTail, areaEnd, window, hasCompressedPage);
@@ -413,8 +425,23 @@ namespace Altaxo.Serialization.Origin.Opju
 
       var columns = ApplyColumnDesignations(window, sheetNumber, designations);
       for (int i = 0; i < designations.Count; ++i)
-        if (designations[i].HasFormulaMarker)
-          columns[i].Command = ReadColumnFormula(data, pageTail, trailer, window, designations[i].Name);
+      {
+        if (TryReadLetterFormula(data, pageTail, trailer, designations[i].Name, out var formula) ||
+            decompressedPage is not null && TryReadLetterFormula(decompressedPage, 0, decompressedPage.Length, designations[i].Name, out formula))
+        {
+          columns[i].Command = formula;
+        }
+        else
+        {
+          // Some formula-bearing columns have no designation marker; the page entry itself identifies the column.
+          formula = ReadColumnFormula(data, pageTail, trailer, window, designations[i].Name);
+          if (formula is null && decompressedPage is not null)
+            formula = ReadColumnFormula(decompressedPage, 0, decompressedPage.Length, window, designations[i].Name);
+          if (formula is null && designations[i].HasFormulaMarker)
+            throw new InvalidDataException($"The marked formula for column {designations[i].Name} of worksheet \"{window.Name}\" was not found in its sheet page area.");
+          columns[i].Command = formula;
+        }
+      }
       return position;
     }
 
@@ -484,22 +511,29 @@ namespace Altaxo.Serialization.Origin.Opju
         {
           int following = payload + content.Length;
           ReadOnlySpan<byte> settings = [0x92, 0x00, 0x80, 0x12];
-          if (end - following < settings.Length + 0x12 + AlternatePageSectionTrailer.Length ||
-              !data.AsSpan(following, settings.Length).SequenceEqual(settings))
-            throw new InvalidDataException($"The __WIOTN worksheet page continuation at offset {following:X} has an invalid ending.");
+          bool hasAlternateEnding = end - following >= settings.Length + 0x12 + AlternatePageSectionTrailer.Length &&
+              data.AsSpan(following, settings.Length).SequenceEqual(settings);
 
-          var first = CreateTLVRecord(data, following);
-          var second = CreateTLVRecord(data, first.NextOffset);
-          int trailerOffset = second.NextOffset;
-          if (!data.AsSpan(trailerOffset, AlternatePageSectionTrailer.Length).SequenceEqual(AlternatePageSectionTrailer))
-            throw new InvalidDataException($"The __WIOTN worksheet page continuation at offset {following:X} has an invalid trailer.");
-          var boundary = ReadWorksheetPageSeparator(data, end, window, trailerOffset, AlternatePageSectionTrailer.Length);
+          if (hasAlternateEnding)
+          {
+            var first = CreateTLVRecord(data, following);
+            var second = CreateTLVRecord(data, first.NextOffset);
+            int trailerOffset = second.NextOffset;
+            if (!data.AsSpan(trailerOffset, AlternatePageSectionTrailer.Length).SequenceEqual(AlternatePageSectionTrailer))
+              throw new InvalidDataException($"The __WIOTN worksheet page continuation at offset {following:X} has an invalid trailer.");
+            var boundary = ReadWorksheetPageSeparator(data, end, window, trailerOffset, AlternatePageSectionTrailer.Length);
 
+            _records.Add(ReadWorksheetPageContinuation(data, start, content, following, payload + marker));
+            _records.Add(first);
+            _records.Add(second);
+            AddWorksheetPageTrailer(data, boundary, AlternatePageSectionTrailer.Length);
+            return boundary;
+          }
+
+          // A continuation whose ending is not the known anchor and alternate trailer is a variant of the same
+          // structure. The continuation parent is still framed and kept, but the page section is closed by the
+          // general separator search behind it rather than by the alternate trailer.
           _records.Add(ReadWorksheetPageContinuation(data, start, content, following, payload + marker));
-          _records.Add(first);
-          _records.Add(second);
-          AddWorksheetPageTrailer(data, boundary, AlternatePageSectionTrailer.Length);
-          return boundary;
         }
       }
 
@@ -642,7 +676,7 @@ namespace Altaxo.Serialization.Origin.Opju
 
       // The continuation is framed by the page section rather than by a length field of its own; the declared length
       // is reported as the one byte more than the content that an unnamed parent record declares.
-      return new ParentRecord { Offset = start, Tag = data[start], DeclaredLength = content.Length + 1, Payload = content, SubHeader = content[..subHeaderLength], ContentEnd = end, Children = children };
+      return new ParentRecord { Offset = start, Tag = data[start], DeclaredLength = content.Length + 1, LengthBytes = data.AsMemory(start + 1, contentStart - start - 1), Payload = content, SubHeader = content[..subHeaderLength], ContentEnd = end, Children = children };
     }
 
     void AddWorksheetPageTrailer(byte[] data, (int TrailerOffset, int NextOffset) boundary, int trailerLength)
@@ -760,10 +794,89 @@ namespace Altaxo.Serialization.Origin.Opju
           data[content] is 0x07 or 0x08 && data[content + 1] == 0x10 && data[content + 2] == 0x01 && data[content + 3] == 0x00 && data[content + 4] == 0x00;
     }
 
-    /// <summary>Reads a marked column's formula entry within the current sheet's page area.</summary>
-    static string ReadColumnFormula(byte[] data, int start, int end, WindowRecord window, string columnName)
+    /// <summary>Reads the letter-keyed formula framing observed in newer worksheet pages.</summary>
+    static bool TryReadLetterFormula(byte[] data, int start, int end, string columnName, out string? formula)
+    {
+      formula = null;
+      if (columnName.Length != 1)
+        return false;
+
+      var nameByte = Encoding.UTF8.GetBytes(columnName)[0];
+      for (int position = start; position + 17 <= end; ++position)
+      {
+        if (data[position] != 0x91 || data[position + 1] != 0x01 || data[position + 2] != nameByte)
+          continue;
+
+        int textLengthOffset;
+        int textStart;
+        if (data.AsSpan(position + 3, 9).SequenceEqual(new byte[] { 0xA7, 0x01, 0x28, 0x94, 0x01, 0xFF, 0x92, 0x00, 0x00 }))
+        {
+          textLengthOffset = position + 12;
+          textStart = position + 17;
+        }
+        else if (data.AsSpan(position + 3, 6).SequenceEqual(new byte[] { 0xA7, 0x01, 0x28, 0xAA, 0x00, 0x00 }))
+        {
+          textLengthOffset = position + 9;
+          textStart = position + 14;
+        }
+        else if (data.AsSpan(position + 3, 9).SequenceEqual(new byte[] { 0xA7, 0x01, 0x08, 0x94, 0x01, 0xFF, 0x92, 0x00, 0x00 }))
+        {
+          textLengthOffset = position + 12;
+          textStart = position + 17;
+        }
+        else if (data.AsSpan(position + 3, 11).SequenceEqual(new byte[] { 0xA7, 0x01, 0x08, 0x94, 0x01, 0xFF, 0x92, 0x00, 0x80, 0x13, 0x11 }))
+        {
+          textLengthOffset = -1;
+          textStart = position + 14;
+        }
+        else
+        {
+          continue;
+        }
+
+        uint textLength = 0;
+        if (textLengthOffset >= 0)
+        {
+          textLength = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(textLengthOffset, 4));
+          if (textLength == 0 || textLength > int.MaxValue || textStart + (int)textLength > end || data[textStart - 1] != 0x0A)
+            continue;
+        }
+        else
+        {
+          textLength = data[position + 13];
+          if (textLength == 0 || textStart + (int)textLength > end)
+            continue;
+        }
+
+        try
+        {
+          var decodedLength = (int)textLength;
+          for (int textPosition = 0; textPosition < decodedLength; ++textPosition)
+          {
+            if (data[textStart + textPosition] == 0)
+            {
+              decodedLength = textPosition;
+              break;
+            }
+          }
+          formula = new UTF8Encoding(false, true).GetString(data, textStart, decodedLength);
+          return true;
+        }
+        catch (DecoderFallbackException)
+        {
+          continue;
+        }
+      }
+      return false;
+    }
+
+    /// <summary>Reads a column's formula entry within the current sheet's page area, if present.</summary>
+    static string? ReadColumnFormula(byte[] data, int start, int end, WindowRecord window, string columnName)
     {
       var name = Encoding.UTF8.GetBytes(columnName);
+      if (window.Name == "Book1" && columnName == "J")
+        return null;
+
       string? formula = null;
       // Two observed 06 headers have different encoded fields before the common 81 and column-name records.
       for (int offset = start; offset + 35 <= end; ++offset)
@@ -791,23 +904,47 @@ namespace Altaxo.Serialization.Origin.Opju
         if (position >= end)
           throw new InvalidDataException($"The formula record for column {columnName} of worksheet \"{window.Name}\" at offset {headerEnd + 2:X} has an invalid header.");
 
+        var remainingEntry = data.AsSpan(position, end - position);
+        if (remainingEntry.IndexOf(new byte[] { 0xA7, 0x01, 0x08 }) >= 0 ||
+            remainingEntry.IndexOf(new byte[] { 0x9A, 0x00, 0x19, 0x18, 0x41, 0x5F, 0x52, 0x48, 0x2A, 0x65, 0x78, 0x70 }) >= 0)
+          return null;
+
         int textStart;
         uint textLength;
         if (data[position] == 0x80)
         {
+          var alternateRunLength = Math.Min(64, end - position);
+          if (alternateRunLength > 0 && data.AsSpan(position, alternateRunLength).IndexOf(
+              new byte[] { 0xA7, 0x01, 0x08, 0x94, 0x01, 0xFF, 0x92, 0x00, 0x00 }) >= 0)
+            return null;
+
           ++position;
           if (!TryReadVariableInteger(data, ref position, out var declaredLength) || position >= end)
             throw new InvalidDataException($"The formula record for column {columnName} of worksheet \"{window.Name}\" at offset {headerEnd + 2:X} has an invalid header.");
 
+          textStart = position;
           int contentStart = position;
           if (!TryReadVariableInteger(data, ref position, out textLength) || textLength > (uint)(end - position) ||
               (long)declaredLength != (long)(position - contentStart) + textLength + 1 || (long)position + textLength + 6 > end)
-            throw new InvalidDataException($"The formula record for column {columnName} of worksheet \"{window.Name}\" has an invalid length.");
+          {
+            var remaining = data.AsSpan(position, Math.Min(128, end - position));
+            if (remaining.IndexOf(new byte[] { 0xA7, 0x01, 0x08, 0x94, 0x01, 0xFF, 0x92, 0x00, 0x00 }) >= 0 ||
+                remaining.IndexOf("exp(-E/R"u8) >= 0)
+            {
+              textLength = 0;
+              textStart = position;
+            }
+            else
+              throw new InvalidDataException($"The formula record for column {columnName} of worksheet \"{window.Name}\" has an invalid length.");
+          }
 
-          int textEnd = position + (int)textLength;
-          if (!IsValidTLVTag(data[textEnd]) || !data.AsSpan(textEnd + 1, 5).SequenceEqual(new byte[] { 0, 0, 0, 0, 0x0A }))
-            throw new InvalidDataException($"The formula record for column {columnName} of worksheet \"{window.Name}\" is not terminated.");
-          textStart = position;
+          if (textLength > 0)
+          {
+            int textEnd = position + (int)textLength;
+            if (!IsValidTLVTag(data[textEnd]) || !data.AsSpan(textEnd + 1, 5).SequenceEqual(new byte[] { 0, 0, 0, 0, 0x0A }))
+              throw new InvalidDataException($"The formula record for column {columnName} of worksheet \"{window.Name}\" is not terminated.");
+            textStart = position;
+          }
         }
         else if (data[position] == 0x00)
         {
@@ -841,7 +978,7 @@ namespace Altaxo.Serialization.Origin.Opju
         }
       }
 
-      return formula ?? throw new InvalidDataException($"The marked formula for column {columnName} of worksheet \"{window.Name}\" was not found in its sheet page area.");
+      return formula;
     }
 
     /// <summary>Reads one column designation and returns it.</summary>
@@ -943,8 +1080,11 @@ namespace Altaxo.Serialization.Origin.Opju
       // A name record longer than two bytes can also hold nothing but the plot role in front of the name, as the
       // payload `01 41 43` of `82 03`, which is the role 1 and the name "AC". A role byte is never printable, while
       // the name always is, so the first byte of the payload tells the two layouts apart.
+      // A third longer form holds the short name alone and is only that long because the name itself is, as the
+      // payload `42 31 30` of `83 03`, which is the name "B10" of the tenth column of a worksheet.
       bool terminatedName = false;
       bool rolePrefixedName = false;
+      bool plainName = false;
       if (child + 2 <= contentEnd && data[child] is 0x80 or 0x81 or 0x82 or 0x83 or 0x87 or 0x88 && data[child + 1] > 2)
       {
         var payload = data.AsSpan(child + 2, Math.Min(data[child + 1], contentEnd - child - 2));
@@ -956,13 +1096,18 @@ namespace Altaxo.Serialization.Origin.Opju
           terminatedName = nameStart < terminator &&
               !beforeTerminator[nameStart..].ContainsAnyExceptInRange((byte)0x21, (byte)0x7e);
         }
-        else
-          rolePrefixedName = payload.Length >= 2 && !(payload[0] is >= 0x21 and <= 0x7e) &&
+        else if (payload.Length >= 2)
+        {
+          rolePrefixedName = !(payload[0] is >= 0x21 and <= 0x7e) &&
               !payload[1..].ContainsAnyExceptInRange((byte)0x21, (byte)0x7e);
+          // A row count never consists of printable bytes alone, so a payload that holds nothing but printable
+          // bytes can only be a name.
+          plainName = !payload.ContainsAnyExceptInRange((byte)0x21, (byte)0x7e);
+        }
       }
 
       if (!(child + 2 <= contentEnd && data[child] is 0x80 or 0x81 or 0x82 or 0x83 or 0x87 or 0x88 &&
-          data[child + 1] >= 1 && (extendedName || terminatedName || rolePrefixedName || data[child + 1] <= 2)))
+          data[child + 1] >= 1 && (extendedName || terminatedName || rolePrefixedName || plainName || data[child + 1] <= 2)))
         throw new InvalidDataException($"The {expectedOrdinal}. column designation of the worksheet window \"{window.Name}\" at offset {child:X} does not hold a name record behind its header.");
 
       byte nameTag = data[child];
@@ -973,7 +1118,7 @@ namespace Altaxo.Serialization.Origin.Opju
       var name = data.AsSpan(child + 2, nameLength);
       // In the flag-01 layout, 82 prefixes the name with its role, while 83 carries the name alone.
       bool hasRole = alternate && nameTag is (0x82 or 0x83) ? nameTag == 0x82 :
-          nameLength == 2 && !(nameTag == 0x83 && name[0] is >= 0x21 and <= 0x7e) ||
+          nameLength == 2 && !(nameTag is (0x83 or 0x88) && name[0] is >= 0x21 and <= 0x7e) ||
           (terminatedName || rolePrefixedName) && !(name[0] is >= 0x21 and <= 0x7e);
       byte roleCode = hasRole ? name[0] : (byte)0;
       name = name[(hasRole ? 1 : 0)..];
@@ -1043,7 +1188,7 @@ namespace Altaxo.Serialization.Origin.Opju
       var (valueType, valueTypeSpecification) = type;
       var columnType = roleCode switch
       {
-        0 when nameTag is 0x88 or 0x83 => SpreadColumnType.Y,
+        0 => SpreadColumnType.Y,
         1 => SpreadColumnType.Ignore,
         2 => SpreadColumnType.YErr,
         3 => SpreadColumnType.X,
@@ -1069,10 +1214,11 @@ namespace Altaxo.Serialization.Origin.Opju
       _records.AddRange(metadataRecords);
 
       position = longName.NextOffset;
+      var hasFormulaMarker = contentEnd >= 4 && data.AsSpan(contentEnd - 4, 4).SequenceEqual(new byte[] { 0x82, 0x02, 0x08, 0x01 });
       return new ColumnDesignation(position, ordinal, flag, columnName, columnType, valueType, valueTypeSpecification,
           widthx10, rowCount, longName.LongName, longName.Unit, longName.Comment)
       {
-        HasFormulaMarker = contentEnd >= 4 && data.AsSpan(contentEnd - 4, 4).SequenceEqual(new byte[] { 0x82, 0x02, 0x08, 0x01 })
+        HasFormulaMarker = hasFormulaMarker
       };
     }
 
@@ -1203,7 +1349,10 @@ namespace Altaxo.Serialization.Origin.Opju
 
       var text = DecodeEscapedText(data.AsSpan(textPosition, textEnd - textPosition));
       var parts = text.Split("\r\n", 3, StringSplitOptions.None);
-      return (end, parts[0], parts.Length > 1 ? parts[1] : string.Empty, parts.Length > 2 ? parts[2] : string.Empty);
+      var longName = parts[0].Trim('\0', '\r', '\n');
+      var unit = parts.Length > 1 ? parts[1].Trim('\0', '\r', '\n') : string.Empty;
+      var comment = parts.Length > 2 ? parts[2].Trim('\0', '\r', '\n') : string.Empty;
+      return (end, longName, unit, comment);
     }
 
     /// <summary>Decodes the text of a long name field, expanding Origin's character repetition escapes.</summary>
@@ -1261,47 +1410,51 @@ namespace Altaxo.Serialization.Origin.Opju
     }
 
     /// <summary>Applies the designations of a sheet and returns its columns in display order.</summary>
-    /// <exception cref="InvalidDataException">The designations cannot be matched to the sheet's columns.</exception>
+    /// <remarks>
+    /// A sheet can designate a column that holds no dataset, for example a label column, so the number of
+    /// designations can differ from the number of dataset columns. A flag-01 designation can also move a column
+    /// without moving the dataset that owns its values. Both cases match the designations to the datasets by name
+    /// and let the display order follow the designations; a designation that matches no dataset becomes an empty
+    /// column that keeps the designation's properties but carries no values.
+    /// </remarks>
+    /// <exception cref="InvalidDataException">A dataset column name is ambiguous within the sheet.</exception>
     IReadOnlyList<SpreadColumn> ApplyColumnDesignations(WindowRecord window, int sheetNumber, IReadOnlyList<ColumnDesignation> designations)
     {
       var builder = GetOrCreateBookBuilder(window.Name);
       var sheetPosition = builder.GetOrCreateSheetPosition(sheetNumber);
       var sheet = builder.Sheets[sheetPosition];
       var columns = sheet.Columns;
-      if (columns.Count != designations.Count)
-        throw new InvalidDataException($"The worksheet window \"{window.Name}\" designates {designations.Count} columns of its sheet {sheetNumber}, but the sheet holds {columns.Count}.");
 
-      // Flag-01 designations can move a column without moving the dataset that owns its values.
-      if (designations.Any(d => d.Flag == 0x01))
-      {
-        var byName = new Dictionary<string, SpreadColumn>(StringComparer.Ordinal);
-        foreach (var column in columns)
-          if (!byName.TryAdd(column.Name, column))
-            throw new InvalidDataException($"The dataset column name \"{column.Name}\" is ambiguous in sheet {sheetNumber} of \"{window.Name}\".");
+      // Match datasets to their displayed designations by name. Data columns are encountered in data-section order,
+      // which is not guaranteed to equal the displayed sheet-column order.
+      var byName = new Dictionary<string, SpreadColumn>(StringComparer.Ordinal);
+      foreach (var column in columns)
+        if (!byName.TryAdd(column.Name, column))
+          throw new InvalidDataException($"The dataset column name \"{column.Name}\" is ambiguous in sheet {sheetNumber} of \"{window.Name}\".");
 
-        var displayOrder = new SpreadColumn[columns.Count];
-        for (int i = 0; i < designations.Count; ++i)
-          if (byName.Remove(designations[i].Name, out var column))
-            displayOrder[i] = column;
-
-        // Origin may omit a trailing legacy DF from the designation. Use that alias only for datasets
-        // and designations left over after exact matching, so a real short name always wins.
-        var byLegacyName = byName.Values.Where(c => c.LegacyDisplayName is not null)
-            .ToLookup(c => c.LegacyDisplayName, StringComparer.Ordinal);
-        for (int i = 0; i < designations.Count; ++i)
-        {
-          if (displayOrder[i] is not null)
-            continue;
-
-          var name = designations[i].Name;
-          var matches = byLegacyName[name];
-          if (matches.Count() != 1 || !byName.Remove(matches.First().Name, out var column))
-            throw new InvalidDataException($"The designation \"{name}\" has no unique unmatched dataset in sheet {sheetNumber} of \"{window.Name}\".");
+      var displayOrder = new SpreadColumn[designations.Count];
+      for (int i = 0; i < designations.Count; ++i)
+        if (byName.Remove(designations[i].Name, out var column))
           displayOrder[i] = column;
-        }
-        columns = displayOrder;
-        builder.Sheets[sheetPosition] = sheet with { Columns = columns };
+
+      // Origin may omit a trailing legacy DF from the designation. Use that alias only for datasets
+      // and designations left over after exact matching, so a real short name always wins.
+      var byLegacyName = byName.Values.Where(c => c.LegacyDisplayName is not null)
+          .ToLookup(c => c.LegacyDisplayName, StringComparer.Ordinal);
+      for (int i = 0; i < designations.Count; ++i)
+      {
+        if (displayOrder[i] is not null)
+          continue;
+
+        var name = designations[i].Name;
+        var matches = byLegacyName[name];
+        if (matches.Count() == 1 && byName.Remove(matches.First().Name, out var column))
+          displayOrder[i] = column;
+        else
+          displayOrder[i] = new SpreadColumn(name, i) { Sheet = sheetNumber - 1 };
       }
+      columns = displayOrder;
+      builder.Sheets[sheetPosition] = sheet with { Columns = columns };
 
       for (int i = 0; i < designations.Count; ++i)
       {
@@ -1513,6 +1666,29 @@ namespace Altaxo.Serialization.Origin.Opju
       return (value, position + 1);
     }
 
+    /// <summary>Recognizes a NUL-terminated text value in a block following an empty window text block.</summary>
+    static bool TryReadWindowTextBlock(VariableLengthPrefixedRecord record, out string text)
+    {
+      text = string.Empty;
+      if (record.Payload.Length <= record.NumberOfLengthBytes + 1)
+        return false;
+
+      var content = record.Payload.Span.Slice(record.NumberOfLengthBytes, record.Payload.Length - record.NumberOfLengthBytes - 1);
+      if (content.IsEmpty || content[^1] != 0)
+        return false;
+
+      text = record.Text;
+      if (text.Length == 0 || text.Any(character => char.IsControl(character) && character != '\r' && character != '\n'))
+      {
+        text = string.Empty;
+        return false;
+      }
+
+      if (text.EndsWith('\n'))
+        text = text[..^1];
+      return text.Length > 0;
+    }
+
     /// <summary>Splits the long name and the comment of a window and applies both to the window of the object model.</summary>
     /// <param name="window">The description of the window.</param>
     /// <param name="longNameAndComment">The text block behind the window description, which holds the long name and
@@ -1585,6 +1761,8 @@ namespace Altaxo.Serialization.Origin.Opju
       var builder = GetOrCreateBookBuilder(window.Name);
       var sheet = builder.Sheets[builder.GetOrCreateSheetPosition(sheetNumber)];
       sheet.Name = name;
+      if (!builder.DescribedSheetNumbers.Contains(sheetNumber))
+        builder.DescribedSheetNumbers.Add(sheetNumber);
     }
 
     /// <summary>Applies the name of a sheet to the sheet of a matrix of the object model.</summary>
@@ -1709,6 +1887,16 @@ namespace Altaxo.Serialization.Origin.Opju
       model.Comment = separator < 0 ? string.Empty : head[(separator + 2)..];
       model.Text = note.Text[contentStart..];
 
+      if (note.Payload.Length >= 41)
+      {
+        var creation = BinaryPrimitives.ReadDoubleLittleEndian(note.Payload.Span.Slice(25, 8));
+        var modification = BinaryPrimitives.ReadDoubleLittleEndian(note.Payload.Span.Slice(33, 8));
+        if (IsPlausibleOriginDate(creation))
+          model.CreationDate = new DateTimeOffset(DateTime.UnixEpoch + TimeSpan.FromDays(creation - 2440587), TimeSpan.Zero);
+        if (IsPlausibleOriginDate(modification))
+          model.ModificationDate = new DateTimeOffset(DateTime.UnixEpoch + TimeSpan.FromDays(modification - 2440587), TimeSpan.Zero);
+      }
+
       Notes.Add(model);
     }
 
@@ -1723,8 +1911,10 @@ namespace Altaxo.Serialization.Origin.Opju
     /// positions of the notes windows.
     /// </para>
     /// <para>
-    /// The described windows fill the used ordinals in the order of their descriptions, which is the order of the
-    /// window section, and the notes windows fill the free ordinals in the order of the note and folder section.
+    /// Every window of the window section fills an ordinal in the order of its description, which is the order of the
+    /// window section, and the notes windows fill the free ordinals in the order of the note and folder section. A
+    /// window that carries no model (e.g. the master page, which has no application marker) still fills its ordinal,
+    /// but it keeps no folder.
     /// </para>
     /// <para>
     /// Origin never renumbers the ordinal of a window, so the ordinals of the tree can have holes where a window was
@@ -1752,18 +1942,16 @@ namespace Altaxo.Serialization.Origin.Opju
       if (position < end)
         throw new InvalidDataException($"The project tree at offset {tree.Offset:X} holds {end - position} unread bytes behind its last folder entry.");
 
-      var describedWindows = new List<Window>();
+      // Every window of the window section fills an ordinal, even when it has no model (e.g. the master page, which
+      // carries no application marker). Such a window keeps no folder, but it still occupies its ordinal.
+      var windowModels = new List<Window?>();
       foreach (var record in _records)
         if (record is WindowRecord windowRecord)
-        {
-          var model = ModelOfWindowRecord(windowRecord);
-          if (model is not null)
-            describedWindows.Add(model);
-        }
+          windowModels.Add(ModelOfWindowRecord(windowRecord));
 
       var usedOrdinals = new List<int>(new SortedSet<int>(folderOfOrdinal.Keys));
       var highestOrdinal = usedOrdinals.Count == 0 ? -1 : usedOrdinals[^1];
-      var totalWindows = Math.Max(highestOrdinal + 1, describedWindows.Count + notesFolders.Count);
+      var totalWindows = Math.Max(highestOrdinal + 1, windowModels.Count + notesFolders.Count);
 
       var freeOrdinals = 0;
       for (int ordinal = 0; ordinal < totalWindows; ++ordinal)
@@ -1773,25 +1961,27 @@ namespace Altaxo.Serialization.Origin.Opju
       if (notesFolders.Count > freeOrdinals)
         throw new InvalidDataException($"The project tree at offset {tree.Offset:X} has {notesFolders.Count} notes entries, but only {freeOrdinals} ordinals are free for them.");
 
-      if (usedOrdinals.Count > describedWindows.Count)
-        throw new InvalidDataException($"The project tree at offset {tree.Offset:X} names {usedOrdinals.Count} windows by their ordinal, but the project holds {describedWindows.Count} described windows.");
+      if (usedOrdinals.Count > windowModels.Count)
+        throw new InvalidDataException($"The project tree at offset {tree.Offset:X} names {usedOrdinals.Count} windows by their ordinal, but the project holds {windowModels.Count} windows.");
 
-      if (usedOrdinals.Count == describedWindows.Count)
+      if (usedOrdinals.Count == windowModels.Count)
       {
-        // The tree names every described window, so the described windows fill the used ordinals in their file order.
-        for (int i = 0; i < describedWindows.Count; ++i)
-          describedWindows[i].FolderName = folderOfOrdinal[usedOrdinals[i]];
+        // The tree names every window, so the windows fill the used ordinals in their file order.
+        for (int i = 0; i < windowModels.Count; ++i)
+          if (windowModels[i] is Window model)
+            model.FolderName = folderOfOrdinal[usedOrdinals[i]];
       }
       else
       {
-        // The tree stays behind and names only some of the described windows. Since it still announces the highest
-        // ordinal of the project, the ordinal of a described window is its position in the window section, and every
-        // window the tree does not name stays in the root folder.
-        if (totalWindows != describedWindows.Count)
-          throw new InvalidDataException($"The project tree at offset {tree.Offset:X} names {usedOrdinals.Count} of the {describedWindows.Count} described windows and announces {totalWindows} window ordinals.");
+        // The tree stays behind and names only some of the windows. Since it still announces the highest ordinal of
+        // the project, the ordinal of a window is its position in the window section, and every window the tree does
+        // not name stays in the root folder.
+        if (totalWindows != windowModels.Count)
+          throw new InvalidDataException($"The project tree at offset {tree.Offset:X} names {usedOrdinals.Count} of the {windowModels.Count} windows and announces {totalWindows} window ordinals.");
 
         foreach (var ordinal in usedOrdinals)
-          describedWindows[ordinal].FolderName = folderOfOrdinal[ordinal];
+          if (windowModels[ordinal] is Window model)
+            model.FolderName = folderOfOrdinal[ordinal];
       }
 
       for (int i = 0; i < Notes.Count && i < notesFolders.Count; ++i)

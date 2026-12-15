@@ -113,8 +113,9 @@ namespace Altaxo.Serialization.Origin.Opju
     private static (int, ReadOnlyMemory<byte>) ReadRun(byte[] bytes)
     {
       var method = typeof(OriginOpjuParser).GetMethod("ReadRunBehindValueBlock", BindingFlags.Instance | BindingFlags.NonPublic)!;
-      var read = method.CreateDelegate<Func<byte[], int, (int, ReadOnlyMemory<byte>)>>(new OriginOpjuParser());
-      return read(bytes, 0);
+      var read = method.CreateDelegate<Func<byte[], int, (int, List<OriginOpjuParser.VariableLengthPrefixedRecord>, ReadOnlyMemory<byte>)>>(new OriginOpjuParser());
+      var (next, _, pool) = read(bytes, 0);
+      return (next, pool);
     }
 
     private static Dictionary<int, string> DecodePool(ReadOnlyMemory<byte> pool)
