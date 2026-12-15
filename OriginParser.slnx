@@ -4,4 +4,5 @@
   </Folder>
   <Project Path="Core/AltaxoCore.csproj" />
   <Project Path="CoreTest/AltaxoCoreTest.csproj" />
+  <Project Path="OriginDescriber/OriginDescriber.csproj" Id="783f8d67-22ed-492a-a873-b146d81fff73" />
 </Solution>

@@ -1,0 +1,20 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <PublishAot>false</PublishAot>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <OriginInteropPath Condition="'$(OriginInteropPath)' == '' and '$(ORIGIN_INTEROP_DLL)' != ''">$(ORIGIN_INTEROP_DLL)</OriginInteropPath>
+    <OriginInteropPath Condition="'$(OriginInteropPath)' == ''">C:\Program Files\OriginLab\Origin2024b\Interop.Origin.dll</OriginInteropPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="Interop.Origin">
+      <HintPath>$(OriginInteropPath)</HintPath>
+    </Reference>
+  </ItemGroup>
+
+</Project>
