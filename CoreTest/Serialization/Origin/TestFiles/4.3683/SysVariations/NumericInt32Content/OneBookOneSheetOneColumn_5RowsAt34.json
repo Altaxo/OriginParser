@@ -1,0 +1,102 @@
+{
+  "project": "OneBookOneSheetOneColumn_5RowsAt34.opju",
+  "folders": [
+    "/OneBookOneSheetOneColumn_5RowsAt34/",
+    "/OneBookOneSheetOneColumn_5RowsAt34/Me\u00DFfolder/"
+  ],
+  "windows": [
+    {
+      "name": "Book1",
+      "longName": "\u00D6\u00DFberg",
+      "folder": "/OneBookOneSheetOneColumn_5RowsAt34/Me\u00DFfolder/",
+      "created": "04.11.2026 16:15:48",
+      "modified": "02.12.2026 16:58:09",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "\u00C4alesund",
+          "longName": "",
+          "comment": "",
+          "rows": 39,
+          "columnCount": 1,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "",
+              "units": "",
+              "comments": "",
+              "index": 0,
+              "dataset": "Book1_A",
+              "range": "[Book1]\u00C4alesund!Col(A)",
+              "rows": 39,
+              "width": 6.7,
+              "visible": true,
+              "designation": "X",
+              "designationCode": 3,
+              "format": "Numeric",
+              "dataFormatCode": 34,
+              "numericDataType": "Int32",
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                1,
+                2,
+                3,
+                4,
+                5
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

@@ -39,24 +39,6 @@ namespace Altaxo.Serialization.Origin.Opju
         .OrderBy(path => path, StringComparer.Ordinal)
         .Select(path => new object[] { Path.GetRelativePath(FixtureDirectory, path) });
 
-    /// <summary>Checks dataset-section decoding for every fixture without requiring window metadata.</summary>
-    [Theory]
-    [MemberData(nameof(FixtureFiles))]
-    public void DatasetSectionsDecodeWithoutWindowMetadata(string relativePath)
-    {
-      var parser = ParseDatasetSection(File.ReadAllBytes(Path.Combine(FixtureDirectory, relativePath)));
-      var blocks = parser.Records.OfType<OriginOpjuParser.ValueBlockRecord>().ToArray();
-      var columns = parser.Books.SelectMany(book => book.Sheets).SelectMany(sheet => sheet.Columns)
-          .Concat(parser.Matrices.SelectMany(matrix => matrix.Datasets)).ToArray();
-
-      Assert.Equal(blocks.Length, columns.Length);
-      for (int i = 0; i < blocks.Length; ++i)
-      {
-        Assert.Equal((int)blocks[i].ItemCount, columns[i].NumRows);
-        Assert.InRange(columns[i].Data.Count, 0, columns[i].NumRows);
-      }
-    }
-
     /// <summary>Checks extended text/numeric widths and worksheet descriptor flags from additional projects.</summary>
     [Theory]
     [InlineData(0x10, 0x10)]

@@ -1,0 +1,23 @@
+{
+  "project": "OneNote.opju",
+  "folders": [
+    "/OneNote/",
+    "/OneNote/M\u00FCnchen/",
+    "/OneNote/M\u00FCnchen/Bj\u00F6rn/"
+  ],
+  "windows": [
+    {
+      "name": "Lenja",
+      "longName": "Kassel",
+      "folder": "/OneNote/M\u00FCnchen/Bj\u00F6rn/",
+      "created": "18.11.2026 14:30:04",
+      "modified": "18.11.2026 17:18:45",
+      "comment": "This is the note window L_e_n_j_a",
+      "typeCode": 5,
+      "type": "notes",
+      "text": "This is content inside the notes window:\r\nHere a second line.",
+      "syntaxCode": 3
+    }
+  ],
+  "looseDatasets": []
+}

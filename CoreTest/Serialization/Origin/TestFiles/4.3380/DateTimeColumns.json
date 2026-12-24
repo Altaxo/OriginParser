@@ -1,0 +1,163 @@
+{
+  "project": "DateTimeColumns.opju",
+  "folders": [
+    "/DateTimeColumns/",
+    "/DateTimeColumns/Folder1/"
+  ],
+  "windows": [
+    {
+      "name": "Book1",
+      "longName": "",
+      "folder": "/DateTimeColumns/Folder1/",
+      "created": "15.11.2024 18:27:07",
+      "modified": "15.11.2024 18:31:58",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "Sheet1",
+          "longName": "",
+          "comment": "",
+          "rows": 1,
+          "columnCount": 4,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "",
+              "units": "",
+              "comments": "Zeit HH:mm",
+              "index": 0,
+              "dataset": "Book1_A",
+              "range": "[Book1]Sheet1!Col(A)",
+              "rows": 1,
+              "width": 6.7,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "Time",
+              "dataFormatCode": 2,
+              "numericDataType": null,
+              "displayFormat": "HH:mm",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                0.5236111111111111
+              ],
+              "isCategorical": false
+            },
+            {
+              "shortName": "B",
+              "longName": "",
+              "units": "",
+              "comments": "Date MM/DD/YYYY HH:mm",
+              "index": 1,
+              "dataset": "Book1_B",
+              "range": "[Book1]Sheet1!Col(B)",
+              "rows": 1,
+              "width": 13.5,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "Date",
+              "dataFormatCode": 3,
+              "numericDataType": null,
+              "displayFormat": "System short date HH:mm",
+              "displayFormatCode": 9,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_DECIMAL_DIGITS",
+              "digits": 6,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                2463044.5965277776
+              ],
+              "isCategorical": false
+            },
+            {
+              "shortName": "C",
+              "longName": "",
+              "units": "",
+              "comments": "Month",
+              "index": 2,
+              "dataset": "Book1_C",
+              "range": "[Book1]Sheet1!Col(C)",
+              "rows": 1,
+              "width": 11.7,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "Month",
+              "dataFormatCode": 4,
+              "numericDataType": null,
+              "displayFormat": "Abbreviated month",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                3
+              ],
+              "isCategorical": false
+            },
+            {
+              "shortName": "D",
+              "longName": "",
+              "units": "",
+              "comments": "DayOfWeek\nMon",
+              "index": 3,
+              "dataset": "Book1_D",
+              "range": "[Book1]Sheet1!Col(D)",
+              "rows": 1,
+              "width": 18.7,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "Weekday",
+              "dataFormatCode": 5,
+              "numericDataType": null,
+              "displayFormat": "Abbreviated weekday",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                5
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

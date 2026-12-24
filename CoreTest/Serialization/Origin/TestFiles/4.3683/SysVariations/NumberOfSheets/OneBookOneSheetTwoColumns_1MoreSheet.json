@@ -1,0 +1,182 @@
+{
+  "project": "OneBookOneSheetTwoColumns_1MoreSheet.opju",
+  "folders": [
+    "/OneBookOneSheetTwoColumns_1MoreSheet/",
+    "/OneBookOneSheetTwoColumns_1MoreSheet/\u00DCberlingen/"
+  ],
+  "windows": [
+    {
+      "name": "Book1",
+      "longName": "",
+      "folder": "/OneBookOneSheetTwoColumns_1MoreSheet/\u00DCberlingen/",
+      "created": "12.11.2026 17:57:38",
+      "modified": "12.11.2026 18:04:00",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "\u00C4nderung",
+          "longName": "",
+          "comment": "",
+          "rows": 6,
+          "columnCount": 2,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "",
+              "units": "",
+              "comments": "In sheet 1",
+              "index": 0,
+              "dataset": "Book1_A",
+              "range": "[Book1]\u00C4nderung!Col(A)",
+              "rows": 6,
+              "width": 31,
+              "visible": true,
+              "designation": "X",
+              "designationCode": 3,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                1,
+                2,
+                3,
+                "A",
+                "B",
+                "C"
+              ],
+              "isCategorical": false
+            },
+            {
+              "shortName": "B",
+              "longName": "",
+              "units": "",
+              "comments": "In sheet 1",
+              "index": 1,
+              "dataset": "Book1_B",
+              "range": "[Book1]\u00C4nderung!Col(B)",
+              "rows": 6,
+              "width": 17,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                4,
+                5,
+                6,
+                "D",
+                "E",
+                "F"
+              ],
+              "isCategorical": false
+            }
+          ]
+        },
+        {
+          "name": "Revision",
+          "longName": "",
+          "comment": "",
+          "rows": 1,
+          "columnCount": 2,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "",
+              "units": "",
+              "comments": "In sheet 2",
+              "index": 0,
+              "dataset": "Book1_A@2",
+              "range": "[Book1]Revision!Col(A)",
+              "rows": 1,
+              "width": 6.7,
+              "visible": true,
+              "designation": "X",
+              "designationCode": 3,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                2
+              ],
+              "isCategorical": false
+            },
+            {
+              "shortName": "B",
+              "longName": "",
+              "units": "",
+              "comments": "In sheet 2",
+              "index": 1,
+              "dataset": "Book1_B@2",
+              "range": "[Book1]Revision!Col(B)",
+              "rows": 1,
+              "width": 6.7,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                2
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

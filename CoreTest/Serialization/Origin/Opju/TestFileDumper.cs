@@ -86,7 +86,7 @@ namespace Altaxo.Serialization.Origin.Opju
 
     /// <summary>Writes a record dump for one named OPJU fixture.</summary>
     [Theory]
-    [InlineData("DateTimeColumns.opju")]
+    [InlineData(@"SysVariations\NumberOfWindows\OneEmptyWorksheet_OneFigure.opju")]
     public void DumpOneTestFilesWithOriginOpjuRecordParser(string partialName)
     {
       var path = AppDomain.CurrentDomain.BaseDirectory;
@@ -104,15 +104,31 @@ namespace Altaxo.Serialization.Origin.Opju
 
       var parser = new OriginOpjuParser();
       var data = File.ReadAllBytes(file.FullName);
-      parser.ParseIntoRecords(data);
 
-      var dumpPath = Path.Combine(file.DirectoryName, Path.GetFileNameWithoutExtension(file.Name) + ".dump");
 
-      using var fileWriter = new StreamWriter(dumpPath, false, Encoding.UTF8);
-
-      foreach (var record in parser.Records)
+      try
       {
-        record.Dump(fileWriter);
+        parser.ParseIntoRecords(data);
+      }
+      /*
+      catch (Exception ex)
+      {
+        throw new Exception($"Error processing file '{file.FullName}': {ex.Message}");
+      }
+      */
+      finally
+      {
+        var bytes = File.ReadAllBytes(file.FullName);
+        parser.FillUpWithUnknownRegionRecords(bytes);
+
+        var dumpPath = Path.Combine(file.DirectoryName, Path.GetFileNameWithoutExtension(file.Name) + ".dump");
+
+        using var fileWriter = new StreamWriter(dumpPath, false, Encoding.UTF8);
+
+        foreach (var record in parser.Records)
+        {
+          record.Dump(fileWriter);
+        }
       }
     }
   }

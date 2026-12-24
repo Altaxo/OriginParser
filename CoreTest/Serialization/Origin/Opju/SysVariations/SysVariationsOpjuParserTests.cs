@@ -343,6 +343,62 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
       Assert.Equal(new byte[] { 0x0A, 0x80, 0x06, 0x04, 0xDE, 0x36, 0x10, 0x03, 0x89 }, tree.Payload.Span[4..13].ToArray());
     }
 
+    /// <summary>The header immediately behind the project tree is a 3-byte or 4-byte file trailer header.</summary>
+    [Theory]
+    [InlineData("OneEmptyWorksheet_OneFigure.opju", 0xA8D9)]
+    [InlineData("OneEmptyWorksheet_OneGraph.opju", 0x2EDA)]
+    public void ExactA2ParentIncludesClosingTag(string file, int offset)
+    {
+      var records = ParseFixtureFile(Path.Combine("SysVariations", "NumberOfWindows", file));
+      var parent = Assert.IsType<OriginOpjuParser.ParentRecord>(records.Single(record => record.Offset == offset));
+
+      Assert.Contains(parent.Children, child => child is OriginOpjuParser.ImplicitLengthTLVRecord implicitRecord && implicitRecord.Tag == 0xA2);
+    }
+
+    [Fact]
+    public void ChunkedTLVRecordCombinesContinuationChunks()
+    {
+      var records = ParseFixtureFile(Path.Combine("SysVariations", "NumberOfWindows", "OneEmptyWorksheet_OneLayout.opju"));
+      var record = Assert.Single(records.OfType<OriginOpjuParser.ChunkedTLVRecord>());
+
+      Assert.Equal(0x3112, record.Offset);
+      Assert.Equal(0x8F, record.Tag);
+      Assert.Equal(new[] { 0x7F, 0x7F, 0x7F, 0x56 }, record.ChunkLengths.ToArray());
+      Assert.Equal(0x32EA, record.NextOffset);
+      Assert.Equal(0x1D3, record.Payload.Length);
+    }
+
+    [Fact]
+    public void CompressedGraphSettingsCanBeFollowedByChunkedTwoByteTag()
+    {
+      var records = ParseFixtureFile(Path.Combine("SysVariations", "NumberOfWindows", "OneEmptyWorksheet_OneFunction.opju"));
+
+      var compressed = Assert.IsType<OriginOpjuParser.GraphCompressedSettingsRecord>(records.Single(record => record.Offset == 0x28D9));
+      Assert.Equal(0x5F5u, compressed.UncompressedLength);
+      Assert.Equal(0xB7, compressed.CompressedData.Length);
+      Assert.Equal(0x2995, compressed.NextOffset);
+
+      var chunked = Assert.IsType<OriginOpjuParser.ChunkedTwoByteTLVRecord>(records.Single(record => record.Offset == 0x2995));
+      Assert.Equal(0xB3, chunked.Tag);
+      Assert.Equal(0x01, chunked.SecondTag);
+      Assert.Equal(new[] { 0x7F, 0x32 }, chunked.ChunkLengths.ToArray());
+      Assert.Equal(0xB1, chunked.Payload.Length);
+      Assert.Equal(0x2A4A, chunked.NextOffset);
+    }
+
+    [Theory]
+    [InlineData("TwoNotes.opju", 3, new byte[] { 0x6A, 0x01, 0x08 })]
+    [InlineData("OneGraph.opju", 4, new byte[] { 0xD4, 0x0D, 0x01, 0x08 })]
+    public void ProjectTreeIsFollowedByFileTrailerHeader(string file, int length, byte[] bytes)
+    {
+      var records = ParseFixtureFile(Path.Combine("SysVariations", "NumberOfWindows", file));
+      var trailer = Assert.Single(records.OfType<OriginOpjuParser.FileTrailerHeaderRecord>());
+
+      Assert.Contains(records, record => record.NextOffset == trailer.Offset);
+      Assert.Equal(length, trailer.Payload.Length);
+      Assert.Equal(bytes, trailer.Payload.ToArray());
+    }
+
     /// <summary>
     /// The window section follows the data column section directly. Every window of the project is described by a
     /// record with tag 80 whose declared length is above the largest length of a plain record, whose payload starts
@@ -470,6 +526,49 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
       }
       else
         Assert.Empty(themes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WindowHeaderInsideSparklineThemeDoesNotSplitTheWorksheet(bool multibyteLength)
+    {
+      const string file = @"SysVariations\SparkLines\OneBookOneSheetTwoColumns_SparklinesInA.opju";
+      var original = ParseFixture(file);
+      var theme = Assert.Single(original.Records.OfType<OriginOpjuParser.VariableLengthPrefixedRecord>(),
+          record => record.Payload.Span.IndexOf("XFTHEME_SPARKLINES"u8) >= 0);
+      var data = ReadFixtureBytes(file);
+      byte[] header = multibyteLength
+          ? [0x80, 0x87, 0x01, 0x07, 0x00, 0x00, .. "Book2"u8]
+          : [0x80, 0x77, 0x07, 0x00, 0x00, .. "Book2"u8];
+      header.CopyTo(data, theme.Offset + 64);
+
+      var parser = new OriginOpjuParser();
+      parser.ParseIntoRecords(data);
+
+      Assert.Equal("Book1", Assert.Single(parser.Records.OfType<OriginOpjuParser.WindowRecord>()).Name);
+      var retained = Assert.IsType<OriginOpjuParser.VariableLengthPrefixedRecord>(
+          parser.Records.Single(record => record.Offset == theme.Offset));
+      Assert.Equal(theme.NextOffset, retained.NextOffset);
+      Assert.Equal(data[theme.Offset..theme.NextOffset], retained.Payload.ToArray());
+      Assert.Equal(2, Assert.Single(Assert.Single(parser.Books).Sheets).Columns.Count);
+    }
+
+    [Fact]
+    public void ParallelParsingKeepsRegularRecordsUnfilled()
+    {
+      var data = ReadFixtureBytes(@"SysVariations\SparkLines\OneBookOneSheetTwoColumns_SparklinesInA.opju");
+      System.Threading.Tasks.Parallel.For(0, 32, _ =>
+      {
+        var parser = new OriginOpjuParser();
+        parser.ParseIntoRecords(data);
+        var window = Assert.Single(parser.Records.OfType<OriginOpjuParser.WindowRecord>());
+        Assert.False(window.FilledFlag);
+        Assert.All(window.Children, record => Assert.False(record.FilledFlag));
+        Assert.All(parser.Records.OfType<OriginOpjuParser.VariableLengthPrefixedRecord>(),
+            record => Assert.False(record.FilledFlag));
+        Assert.False(Assert.Single(parser.Records.OfType<OriginOpjuParser.SheetNameRecord>()).FilledFlag);
+      });
     }
 
     /// <summary>A theme cannot extend across the preview image, even if its claimed terminator is present.</summary>

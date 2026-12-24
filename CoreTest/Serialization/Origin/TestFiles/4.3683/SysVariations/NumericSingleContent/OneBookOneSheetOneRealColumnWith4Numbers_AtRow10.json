@@ -1,0 +1,77 @@
+{
+  "project": "OneBookOneSheetOneRealColumnWith4Numbers_AtRow10.opju",
+  "folders": [
+    "/OneBookOneSheetOneRealColumnWith4Numbers_AtRow10/",
+    "/OneBookOneSheetOneRealColumnWith4Numbers_AtRow10/Me\u00DFfolder/"
+  ],
+  "windows": [
+    {
+      "name": "Book1",
+      "longName": "\u00D6\u00DFberg",
+      "folder": "/OneBookOneSheetOneRealColumnWith4Numbers_AtRow10/Me\u00DFfolder/",
+      "created": "04.11.2026 16:15:48",
+      "modified": "10.11.2026 12:33:03",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "\u00C4alesund",
+          "longName": "",
+          "comment": "",
+          "rows": 14,
+          "columnCount": 1,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "",
+              "units": "",
+              "comments": "",
+              "index": 0,
+              "dataset": "Book1_A",
+              "range": "[Book1]\u00C4alesund!Col(A)",
+              "rows": 14,
+              "width": 6.7,
+              "visible": true,
+              "designation": "X",
+              "designationCode": 3,
+              "format": "Numeric",
+              "dataFormatCode": 32,
+              "numericDataType": "Float",
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                0,
+                0,
+                -0,
+                -0,
+                -0,
+                -0,
+                -0,
+                -0,
+                -0,
+                -0,
+                2.13700008392334,
+                3.9830000400543213,
+                1.1109999418258667,
+                7.7870001792907715
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

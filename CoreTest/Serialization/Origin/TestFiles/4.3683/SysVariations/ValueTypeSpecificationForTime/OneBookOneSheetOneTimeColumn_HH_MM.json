@@ -1,0 +1,72 @@
+{
+  "project": "OneBookOneSheetOneTimeColumn_HH_MM.opju",
+  "folders": [
+    "/OneBookOneSheetOneTimeColumn_HH_MM/",
+    "/OneBookOneSheetOneTimeColumn_HH_MM/Kr\u00FCger/"
+  ],
+  "windows": [
+    {
+      "name": "BisonRoundAbo",
+      "longName": "\u00D6\u00DFberg",
+      "folder": "/OneBookOneSheetOneTimeColumn_HH_MM/Kr\u00FCger/",
+      "created": "04.11.2026 16:15:48",
+      "modified": "16.11.2026 14:19:54",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "\u00C4alesund",
+          "longName": "",
+          "comment": "",
+          "rows": 9,
+          "columnCount": 1,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "TimeColumn",
+              "units": "h",
+              "comments": "\u00D6\u00DC\u00C4",
+              "index": 0,
+              "dataset": "BisonRoundAbo_A",
+              "range": "[BisonRoundAbo]\u00C4alesund!Col(\u0022TimeColumn\u0022)",
+              "rows": 9,
+              "width": 17.7,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "Time",
+              "dataFormatCode": 2,
+              "numericDataType": null,
+              "displayFormat": "HH:mm",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                0,
+                0.041666666666666664,
+                0.08333333333333333,
+                0.125,
+                0.16666666666666666,
+                0.999999988425926,
+                1,
+                1.0416666666666667,
+                4.125001423611111
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

@@ -1,0 +1,47 @@
+{
+  "project": "OneEmptyWorksheet_OneLayout.opju",
+  "folders": [
+    "/OneEmptyWorksheet_OneLayout/",
+    "/OneEmptyWorksheet_OneLayout/M\u00FCnchen/"
+  ],
+  "windows": [
+    {
+      "name": "Biro",
+      "longName": "\u00C4cht",
+      "folder": "/OneEmptyWorksheet_OneLayout/M\u00FCnchen/",
+      "created": "18.11.2026 11:18:53",
+      "modified": "18.11.2026 16:59:32",
+      "comment": "This is the worksheet window B_i_r_o",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "K\u00FCbel",
+          "longName": "",
+          "comment": "",
+          "rows": 0,
+          "columnCount": 0,
+          "columns": []
+        }
+      ]
+    },
+    {
+      "name": "Layout1",
+      "longName": "Dr\u00F6geDr\u00E4",
+      "folder": "/OneEmptyWorksheet_OneLayout/M\u00FCnchen/",
+      "created": "18.12.2026 13:46:04",
+      "modified": "18.12.2026 13:47:55",
+      "comment": "This is L_a_y_o_u_t_1",
+      "typeCode": 4,
+      "type": "layout",
+      "objects": [
+        {
+          "name": "WBook",
+          "type": "Verkn\u00FCpfung zu Diagramm/Worksheet",
+          "text": ""
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

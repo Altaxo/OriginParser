@@ -1,0 +1,51 @@
+{
+  "project": "OneEmptyWorksheet_OneEmptyWorksheet.opju",
+  "folders": [
+    "/OneEmptyWorksheet_OneEmptyWorksheet/",
+    "/OneEmptyWorksheet_OneEmptyWorksheet/M\u00FCnchen/",
+    "/OneEmptyWorksheet_OneEmptyWorksheet/M\u00FCnchen/J\u00FCrgen/"
+  ],
+  "windows": [
+    {
+      "name": "Biro",
+      "longName": "\u00C4cht",
+      "folder": "/OneEmptyWorksheet_OneEmptyWorksheet/M\u00FCnchen/",
+      "created": "18.11.2026 11:18:53",
+      "modified": "18.11.2026 17:01:32",
+      "comment": "This is the worksheet window B_i_r_o",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "K\u00FCbel",
+          "longName": "",
+          "comment": "",
+          "rows": 0,
+          "columnCount": 0,
+          "columns": []
+        }
+      ]
+    },
+    {
+      "name": "Mira",
+      "longName": "L\u00FCbeck",
+      "folder": "/OneEmptyWorksheet_OneEmptyWorksheet/M\u00FCnchen/J\u00FCrgen/",
+      "created": "18.11.2026 13:09:19",
+      "modified": "18.11.2026 17:01:05",
+      "comment": "This is the worksheet window M_i_r_a",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "G\u00F6ttingen",
+          "longName": "",
+          "comment": "",
+          "rows": 0,
+          "columnCount": 0,
+          "columns": []
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

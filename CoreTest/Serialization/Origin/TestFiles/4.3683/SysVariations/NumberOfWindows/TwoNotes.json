@@ -1,0 +1,36 @@
+{
+  "project": "TwoNotes.opju",
+  "folders": [
+    "/TwoNotes/",
+    "/TwoNotes/M\u00FCnchen/",
+    "/TwoNotes/M\u00FCnchen/Bj\u00F6rn/",
+    "/TwoNotes/Oscar/"
+  ],
+  "windows": [
+    {
+      "name": "Lenja",
+      "longName": "Kassel",
+      "folder": "/TwoNotes/M\u00FCnchen/Bj\u00F6rn/",
+      "created": "18.11.2026 14:30:04",
+      "modified": "19.11.2026 11:49:00",
+      "comment": "This is the note window L_e_n_j_a",
+      "typeCode": 5,
+      "type": "notes",
+      "text": "This is content inside the notes window:\r\nHere a second line.",
+      "syntaxCode": 3
+    },
+    {
+      "name": "Lissabon",
+      "longName": "\u00C4rmel",
+      "folder": "/TwoNotes/Oscar/",
+      "created": "18.11.2026 17:41:45",
+      "modified": "18.11.2026 17:43:02",
+      "comment": "This is the note window L_i_s_s_a_b_o_n",
+      "typeCode": 5,
+      "type": "notes",
+      "text": "Here we have the text inside the note window L-i-s-s-a-b-o-n.",
+      "syntaxCode": 3
+    }
+  ],
+  "looseDatasets": []
+}

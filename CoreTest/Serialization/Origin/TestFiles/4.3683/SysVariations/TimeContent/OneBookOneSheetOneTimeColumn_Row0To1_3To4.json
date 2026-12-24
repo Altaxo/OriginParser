@@ -1,0 +1,68 @@
+{
+  "project": "OneBookOneSheetOneTimeColumn_Row0To1_3To4.opju",
+  "folders": [
+    "/OneBookOneSheetOneTimeColumn_Row0To1_3To4/",
+    "/OneBookOneSheetOneTimeColumn_Row0To1_3To4/Kr\u00FCger/"
+  ],
+  "windows": [
+    {
+      "name": "BisonRoundAbo",
+      "longName": "\u00D6\u00DFberg",
+      "folder": "/OneBookOneSheetOneTimeColumn_Row0To1_3To4/Kr\u00FCger/",
+      "created": "04.11.2026 16:15:48",
+      "modified": "16.11.2026 14:21:57",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "\u00C4alesund",
+          "longName": "",
+          "comment": "",
+          "rows": 5,
+          "columnCount": 1,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "TimeColumn",
+              "units": "h",
+              "comments": "\u00D6\u00DC\u00C4",
+              "index": 0,
+              "dataset": "BisonRoundAbo_A",
+              "range": "[BisonRoundAbo]\u00C4alesund!Col(\u0022TimeColumn\u0022)",
+              "rows": 5,
+              "width": 17.7,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "Time",
+              "dataFormatCode": 2,
+              "numericDataType": null,
+              "displayFormat": "HH:mm:ss.###",
+              "displayFormatCode": 10,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_DECIMAL_DIGITS",
+              "digits": 7,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                0.5515643634259259,
+                0.9895847569444445,
+                null,
+                0.04309079861111111,
+                0.08546952546296296
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

@@ -1,0 +1,99 @@
+{
+  "project": "OneEmptyWorksheet_OneMatrixOneWorksheetOneNote.opju",
+  "folders": [
+    "/OneEmptyWorksheet_OneMatrixOneWorksheetOneNote/",
+    "/OneEmptyWorksheet_OneMatrixOneWorksheetOneNote/M\u00F6mmern/",
+    "/OneEmptyWorksheet_OneMatrixOneWorksheetOneNote/M\u00F6mmern/D\u00F6ra/",
+    "/OneEmptyWorksheet_OneMatrixOneWorksheetOneNote/M\u00FCnchen/",
+    "/OneEmptyWorksheet_OneMatrixOneWorksheetOneNote/M\u00FCnchen/Bj\u00F6rn/",
+    "/OneEmptyWorksheet_OneMatrixOneWorksheetOneNote/M\u00FCnchen/J\u00FCrgen/"
+  ],
+  "windows": [
+    {
+      "name": "Mira",
+      "longName": "L\u00FCbeck",
+      "folder": "/OneEmptyWorksheet_OneMatrixOneWorksheetOneNote/M\u00FCnchen/J\u00FCrgen/",
+      "created": "18.11.2026 16:50:05",
+      "modified": "18.11.2026 17:07:08",
+      "comment": "This is the worksheet window M_i_r_a",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "G\u00F6ttingen",
+          "longName": "",
+          "comment": "",
+          "rows": 0,
+          "columnCount": 0,
+          "columns": []
+        }
+      ]
+    },
+    {
+      "name": "Biro",
+      "longName": "\u00C4cht",
+      "folder": "/OneEmptyWorksheet_OneMatrixOneWorksheetOneNote/M\u00FCnchen/",
+      "created": "18.11.2026 11:18:53",
+      "modified": "19.11.2026 11:53:37",
+      "comment": "This is the worksheet window B_i_r_o",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "K\u00FCbel",
+          "longName": "",
+          "comment": "",
+          "rows": 0,
+          "columnCount": 0,
+          "columns": []
+        }
+      ]
+    },
+    {
+      "name": "Aachen",
+      "longName": "Locomotive",
+      "folder": "/OneEmptyWorksheet_OneMatrixOneWorksheetOneNote/M\u00F6mmern/D\u00F6ra/",
+      "created": "18.11.2026 11:24:34",
+      "modified": "18.11.2026 17:08:31",
+      "comment": "This is the matrix window A_a_c_h_e_n",
+      "typeCode": 1,
+      "type": "matrixBook",
+      "sheets": [
+        {
+          "name": "Ma\u00DFricht",
+          "longName": "",
+          "comment": "",
+          "rows": 93,
+          "columns": 37,
+          "xyRange": [
+            1,
+            10,
+            1,
+            10
+          ],
+          "objects": [
+            {
+              "name": "1",
+              "longName": "",
+              "units": "",
+              "comments": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Lenja",
+      "longName": "Kassel",
+      "folder": "/OneEmptyWorksheet_OneMatrixOneWorksheetOneNote/M\u00FCnchen/Bj\u00F6rn/",
+      "created": "18.11.2026 17:22:02",
+      "modified": "18.11.2026 17:23:31",
+      "comment": "This is the note window L_e_n_j_a",
+      "typeCode": 5,
+      "type": "notes",
+      "text": "This is content inside the notes window:\r\nHere a second line.",
+      "syntaxCode": 3
+    }
+  ],
+  "looseDatasets": []
+}

@@ -1,0 +1,86 @@
+{
+  "project": "OneEmptyWorksheet_OneMatrixOneWorksheet.opju",
+  "folders": [
+    "/OneEmptyWorksheet_OneMatrixOneWorksheet/",
+    "/OneEmptyWorksheet_OneMatrixOneWorksheet/M\u00F6mmern/",
+    "/OneEmptyWorksheet_OneMatrixOneWorksheet/M\u00F6mmern/D\u00F6ra/",
+    "/OneEmptyWorksheet_OneMatrixOneWorksheet/M\u00FCnchen/",
+    "/OneEmptyWorksheet_OneMatrixOneWorksheet/M\u00FCnchen/J\u00FCrgen/"
+  ],
+  "windows": [
+    {
+      "name": "Mira",
+      "longName": "L\u00FCbeck",
+      "folder": "/OneEmptyWorksheet_OneMatrixOneWorksheet/M\u00FCnchen/J\u00FCrgen/",
+      "created": "18.11.2026 16:50:05",
+      "modified": "18.11.2026 17:07:08",
+      "comment": "This is the worksheet window M_i_r_a",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "G\u00F6ttingen",
+          "longName": "",
+          "comment": "",
+          "rows": 0,
+          "columnCount": 0,
+          "columns": []
+        }
+      ]
+    },
+    {
+      "name": "Biro",
+      "longName": "\u00C4cht",
+      "folder": "/OneEmptyWorksheet_OneMatrixOneWorksheet/M\u00FCnchen/",
+      "created": "18.11.2026 11:18:53",
+      "modified": "19.11.2026 11:29:45",
+      "comment": "This is the worksheet window B_i_r_o",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "K\u00FCbel",
+          "longName": "",
+          "comment": "",
+          "rows": 0,
+          "columnCount": 0,
+          "columns": []
+        }
+      ]
+    },
+    {
+      "name": "Aachen",
+      "longName": "Locomotive",
+      "folder": "/OneEmptyWorksheet_OneMatrixOneWorksheet/M\u00F6mmern/D\u00F6ra/",
+      "created": "18.11.2026 11:24:34",
+      "modified": "18.11.2026 17:08:31",
+      "comment": "This is the matrix window A_a_c_h_e_n",
+      "typeCode": 1,
+      "type": "matrixBook",
+      "sheets": [
+        {
+          "name": "Ma\u00DFricht",
+          "longName": "",
+          "comment": "",
+          "rows": 93,
+          "columns": 37,
+          "xyRange": [
+            1,
+            10,
+            1,
+            10
+          ],
+          "objects": [
+            {
+              "name": "1",
+              "longName": "",
+              "units": "",
+              "comments": ""
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

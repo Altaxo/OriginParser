@@ -1,0 +1,219 @@
+{
+  "project": "OneBookOneSheetTwoColumns_SparklinesInAB.opju",
+  "folders": [
+    "/OneBookOneSheetTwoColumns_SparklinesInAB/",
+    "/OneBookOneSheetTwoColumns_SparklinesInAB/Folder1/"
+  ],
+  "windows": [
+    {
+      "name": "Book1",
+      "longName": "",
+      "folder": "/OneBookOneSheetTwoColumns_SparklinesInAB/Folder1/",
+      "created": "04.12.2026 17:40:28",
+      "modified": "04.12.2026 17:41:02",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "Sheet1",
+          "longName": "",
+          "comment": "",
+          "rows": 7,
+          "columnCount": 2,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "",
+              "units": "",
+              "comments": "",
+              "index": 0,
+              "dataset": "Book1_A",
+              "range": "[Book1]Sheet1!Col(A)",
+              "rows": 7,
+              "width": 6.7,
+              "visible": true,
+              "designation": "X",
+              "designationCode": 3,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7
+              ],
+              "isCategorical": false
+            },
+            {
+              "shortName": "B",
+              "longName": "",
+              "units": "",
+              "comments": "",
+              "index": 1,
+              "dataset": "Book1_B",
+              "range": "[Book1]Sheet1!Col(B)",
+              "rows": 7,
+              "width": 6.7,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                7,
+                6,
+                5,
+                4,
+                3,
+                2,
+                1
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sparkline",
+      "longName": "sparkline",
+      "folder": null,
+      "created": "04.12.2026 17:44:22",
+      "modified": "04.12.2026 17:44:22",
+      "comment": "",
+      "typeCode": 3,
+      "type": "graph",
+      "layers": [
+        {
+          "name": "Layer1",
+          "axes": {
+            "x": {
+              "title": "%(?X)",
+              "from": 0,
+              "to": 8,
+              "step": 2,
+              "scaleCode": 1
+            },
+            "y": {
+              "title": "%(?Y)",
+              "from": 0,
+              "to": 8,
+              "step": 2,
+              "scaleCode": 1
+            }
+          },
+          "plots": [
+            {
+              "source": "[Book1]Sheet1!(,A)[1*:7*]",
+              "dataset": "Book1_A"
+            }
+          ],
+          "objects": [
+            {
+              "name": "YR",
+              "text": "%(?Y)"
+            },
+            {
+              "name": "XT",
+              "text": "%(?X)"
+            },
+            {
+              "name": "YL",
+              "text": "%(?Y)"
+            },
+            {
+              "name": "XB",
+              "text": "%(?X)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sparkline1",
+      "longName": "",
+      "folder": null,
+      "created": "04.12.2026 17:44:22",
+      "modified": "04.12.2026 17:44:22",
+      "comment": "",
+      "typeCode": 3,
+      "type": "graph",
+      "layers": [
+        {
+          "name": "Layer1",
+          "axes": {
+            "x": {
+              "title": "%(?X)",
+              "from": 0,
+              "to": 8,
+              "step": 2,
+              "scaleCode": 1
+            },
+            "y": {
+              "title": "%(?Y)",
+              "from": 0,
+              "to": 8,
+              "step": 2,
+              "scaleCode": 1
+            }
+          },
+          "plots": [
+            {
+              "source": "[Book1]Sheet1!(,B)[1*:7*]",
+              "dataset": "Book1_B"
+            }
+          ],
+          "objects": [
+            {
+              "name": "YR",
+              "text": "%(?Y)"
+            },
+            {
+              "name": "XT",
+              "text": "%(?X)"
+            },
+            {
+              "name": "YL",
+              "text": "%(?Y)"
+            },
+            {
+              "name": "XB",
+              "text": "%(?X)"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

@@ -1,0 +1,101 @@
+{
+  "project": "OneWorksheet.opj",
+  "folders": [
+    "/OneWorksheet/",
+    "/OneWorksheet/Folder1/"
+  ],
+  "windows": [
+    {
+      "name": "Book1",
+      "longName": "",
+      "folder": "/OneWorksheet/Folder1/",
+      "created": "01.11.2024 13:40:05",
+      "modified": "01.11.2024 13:42:26",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "Sheet1",
+          "longName": "",
+          "comment": "",
+          "rows": 3,
+          "columnCount": 2,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "Leitf\u00E4higkeit",
+              "units": "S",
+              "comments": "",
+              "index": 0,
+              "dataset": "Book1_A",
+              "range": "[Book1]Sheet1!Col(\u0022Leitf\u00E4higkeit\u0022)",
+              "rows": 3,
+              "width": 11.2,
+              "visible": true,
+              "designation": "X",
+              "designationCode": 3,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                1,
+                2,
+                3
+              ],
+              "isCategorical": false
+            },
+            {
+              "shortName": "B",
+              "longName": "Temperatur",
+              "units": "\u00B0C",
+              "comments": "",
+              "index": 1,
+              "dataset": "Book1_B",
+              "range": "[Book1]Sheet1!Col(\u0022Temperatur\u0022)",
+              "rows": 3,
+              "width": 11.3,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                4,
+                5,
+                6
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

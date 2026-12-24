@@ -1,0 +1,109 @@
+{
+  "project": "OneBookOneSheetTwoColumns_SparklinesRow.opju",
+  "folders": [
+    "/OneBookOneSheetTwoColumns_SparklinesRow/",
+    "/OneBookOneSheetTwoColumns_SparklinesRow/Folder1/"
+  ],
+  "windows": [
+    {
+      "name": "Book1",
+      "longName": "",
+      "folder": "/OneBookOneSheetTwoColumns_SparklinesRow/Folder1/",
+      "created": "04.12.2026 17:40:28",
+      "modified": "04.12.2026 17:41:02",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "Sheet1",
+          "longName": "",
+          "comment": "",
+          "rows": 7,
+          "columnCount": 2,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "",
+              "units": "",
+              "comments": "",
+              "index": 0,
+              "dataset": "Book1_A",
+              "range": "[Book1]Sheet1!Col(A)",
+              "rows": 7,
+              "width": 6.7,
+              "visible": true,
+              "designation": "X",
+              "designationCode": 3,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7
+              ],
+              "isCategorical": false
+            },
+            {
+              "shortName": "B",
+              "longName": "",
+              "units": "",
+              "comments": "",
+              "index": 1,
+              "dataset": "Book1_B",
+              "range": "[Book1]Sheet1!Col(B)",
+              "rows": 7,
+              "width": 6.7,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                7,
+                6,
+                5,
+                4,
+                3,
+                2,
+                1
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

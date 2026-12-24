@@ -1,0 +1,197 @@
+{
+  "project": "OneBookOneSheetTwoColumns_1MoreBook.opju",
+  "folders": [
+    "/OneBookOneSheetTwoColumns_1MoreBook/",
+    "/OneBookOneSheetTwoColumns_1MoreBook/\u00DCberlingen/"
+  ],
+  "windows": [
+    {
+      "name": "Biro",
+      "longName": "Bauerfeind",
+      "folder": "/OneBookOneSheetTwoColumns_1MoreBook/\u00DCberlingen/",
+      "created": "12.11.2026 17:57:38",
+      "modified": "13.11.2026 12:10:17",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "\u00C4nderung",
+          "longName": "",
+          "comment": "",
+          "rows": 7,
+          "columnCount": 2,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "",
+              "units": "",
+              "comments": "In sheet \u00C4nderung",
+              "index": 0,
+              "dataset": "Biro_A",
+              "range": "[Biro]\u00C4nderung!Col(A)",
+              "rows": 6,
+              "width": 31,
+              "visible": true,
+              "designation": "X",
+              "designationCode": 3,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                1,
+                2,
+                3,
+                "A",
+                "B",
+                "C"
+              ],
+              "isCategorical": false
+            },
+            {
+              "shortName": "B",
+              "longName": "",
+              "units": "",
+              "comments": "In sheet \u00C4nderung",
+              "index": 1,
+              "dataset": "Biro_B",
+              "range": "[Biro]\u00C4nderung!Col(B)",
+              "rows": 7,
+              "width": 17,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "Numeric",
+              "dataFormatCode": 0,
+              "numericDataType": "Double",
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                4,
+                5,
+                6,
+                4,
+                5,
+                6,
+                7
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Strasse",
+      "longName": "K\u00F6ln",
+      "folder": "/OneBookOneSheetTwoColumns_1MoreBook/\u00DCberlingen/",
+      "created": "13.11.2026 12:20:25",
+      "modified": "13.11.2026 12:24:54",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "Pi\u00F1ata",
+          "longName": "",
+          "comment": "",
+          "rows": 2,
+          "columnCount": 2,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "",
+              "units": "",
+              "comments": "In sheet Pi\u00F1ata",
+              "index": 0,
+              "dataset": "Strasse_A",
+              "range": "[Strasse]Pi\u00F1ata!Col(A)",
+              "rows": 2,
+              "width": 6.7,
+              "visible": true,
+              "designation": "Z",
+              "designationCode": 5,
+              "format": "Numeric",
+              "dataFormatCode": 0,
+              "numericDataType": "Double",
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                345,
+                1324
+              ],
+              "isCategorical": false
+            },
+            {
+              "shortName": "B",
+              "longName": "",
+              "units": "",
+              "comments": "In sheet Pi\u00F1ata",
+              "index": 1,
+              "dataset": "Strasse_B",
+              "range": "[Strasse]Pi\u00F1ata!Col(B)",
+              "rows": 2,
+              "width": 6.7,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                623,
+                5234
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

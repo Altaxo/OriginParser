@@ -1,0 +1,30 @@
+{
+  "project": "OneEmptyWorksheet.opju",
+  "folders": [
+    "/OneEmptyWorksheet/",
+    "/OneEmptyWorksheet/M\u00FCnchen/"
+  ],
+  "windows": [
+    {
+      "name": "Biro",
+      "longName": "\u00C4cht",
+      "folder": "/OneEmptyWorksheet/M\u00FCnchen/",
+      "created": "18.11.2026 11:18:53",
+      "modified": "18.11.2026 16:59:32",
+      "comment": "This is the worksheet window B_i_r_o",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "K\u00FCbel",
+          "longName": "",
+          "comment": "",
+          "rows": 0,
+          "columnCount": 0,
+          "columns": []
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

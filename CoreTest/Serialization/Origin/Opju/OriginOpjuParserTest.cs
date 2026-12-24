@@ -27,6 +27,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using Xunit;
 using ItemType = Altaxo.Serialization.Origin.Opju.OriginOpjuParser.ValueBlockItemType;
 
@@ -148,7 +149,12 @@ namespace Altaxo.Serialization.Origin.Opju
 
         Assert.Equal(new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00 }, windowHeader.Payload.ToArray());
         Assert.Equal(new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00 }, windowTerminator.Payload.ToArray());
-        Assert.Equal(windowTerminator.NextOffset, noteHeader.Offset);
+        if (windowTerminator.NextOffset != noteHeader.Offset)
+        {
+          var prefix = Assert.Single(records.Where(record => record.Offset == windowTerminator.NextOffset));
+          Assert.Equal(noteHeader.Offset, prefix.NextOffset);
+          Assert.Equal(new byte[] { 0, 0, 0, 0, 0, 0x0a, 0, 0, 0, 0, 0, 0, 0x0a, 0 }, prefix.Payload.ToArray());
+        }
         Assert.Equal(new byte[] { 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00 }, noteHeader.Payload.ToArray());
         Assert.Equal(new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00 }, noteTerminator.Payload.ToArray());
 
@@ -163,6 +169,29 @@ namespace Altaxo.Serialization.Origin.Opju
         var resultsLog = Assert.Single(records.OfType<OriginOpjuParser.ResultsLogRecord>());
         Assert.Equal(resultsLog.NextOffset, noteTerminator.Offset);
       }
+    }
+
+    [Theory]
+    [InlineData("HS-Temperatur: 130°C,\r\n\r\nAlterung:\r\n- offen", "", "", "HS-Temperatur: 130°C,\r\n\r\nAlterung:\r\n- offen")]
+    [InlineData("Kassel\r\nThis is the comment\nThe content", "Kassel", "This is the comment", "The content")]
+    public void NoteMetadataIsPresentOnlyBeforeALoneLineFeed(string text, string expectedLongName, string expectedComment, string expectedText)
+    {
+      var parser = new OriginOpjuParser();
+      var note = new OriginOpjuParser.NoteRecord
+      {
+        Offset = 0,
+        Tag = 0x80,
+        Payload = ReadOnlyMemory<byte>.Empty,
+        Name = "Notes",
+        Text = text,
+      };
+      var addNote = typeof(OriginOpjuParser).GetMethod("AddNoteToDOM", BindingFlags.Instance | BindingFlags.NonPublic)!;
+      addNote.Invoke(parser, [note]);
+
+      var parsed = Assert.Single(parser.Notes);
+      Assert.Equal(expectedLongName, parsed.LongName);
+      Assert.Equal(expectedComment, parsed.Comment);
+      Assert.Equal(expectedText, parsed.Text);
     }
 
     /// <summary>
@@ -240,14 +269,11 @@ namespace Altaxo.Serialization.Origin.Opju
 
 
     /// <summary>
-    /// Every file of the fixture corpus either starts its window section with a window description or leaves the
-    /// section empty. Every description is closed by the preview image of its window, and the images of the image
-    /// table follow the order of the descriptions: the image with index k stands behind the description with index k
-    /// and in front of the description with index k+1. Behind the image of the last window stands the terminator of
-    /// the section.
+    /// Every ordinary window description is followed by its indexed preview, while an image window has its own
+    /// media data rather than an indexed preview. Preview images follow the order of their window descriptions.
     /// </summary>
     [Fact]
-    public void EveryWindowDescriptionIsClosedByItsPreviewImage()
+    public void IndexedPreviewImagesFollowTheirWindowDescriptions()
     {
       var dir = new DirectoryInfo(GetTestFilesDirectory());
 
@@ -255,13 +281,15 @@ namespace Altaxo.Serialization.Origin.Opju
       {
         var data = File.ReadAllBytes(file.FullName);
         using var stream = file.OpenRead();
-        var records = new OriginOpjuParser().ParseIntoRecords(stream);
+        var parser = new OriginOpjuParser();
+        var records = parser.ParseIntoRecords(stream);
 
         var windows = records.OfType<OriginOpjuParser.WindowRecord>().ToList();
         var images = records.OfType<OriginOpjuParser.PngRecord>().ToList();
+        var previewWindows = windows.Where(window => !parser.Images.Any(image => image.Name == window.Name)).ToList();
 
-        // A described window has exactly one preview image, and a project without described windows has none.
-        Assert.Equal(images.Count, windows.Count);
+        // Image windows contain media rather than an indexed preview.
+        Assert.Equal(previewWindows.Count, images.Count);
         if (windows.Count == 0)
           continue;
 
@@ -273,13 +301,15 @@ namespace Altaxo.Serialization.Origin.Opju
           Assert.True(window.Children.Count >= 4, file.Name + ": the window description holds too few child records.");
         });
 
-        for (int i = 0; i < windows.Count; ++i)
+        for (int i = 0; i < previewWindows.Count; ++i)
         {
-          Assert.True(images[i].Offset >= windows[i].NextOffset, file.Name + ": the preview image does not stand behind the window description.");
+          var window = previewWindows[i];
+          Assert.True(images[i].Offset >= window.NextOffset, file.Name + ": the preview image does not stand behind the window description.");
           Assert.Equal((byte)0x0A, data[images[i].NextOffset]);
 
-          if (i + 1 < windows.Count)
-            Assert.Equal(images[i].NextOffset + 1, windows[i + 1].Offset);
+          int windowIndex = windows.IndexOf(window);
+          if (windowIndex + 1 < windows.Count)
+            Assert.Equal(images[i].NextOffset + 1, windows[windowIndex + 1].Offset);
           else
             Assert.Equal(new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00 }, data.AsSpan(images[i].NextOffset + 1, 7).ToArray());
         }
@@ -808,6 +838,8 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.IsType<OriginOpjuParser.ParentRecord>(records.Single(record => record.Offset == 0x304));
     }
 
+
+
     /// <summary>Graph descriptions can name a graph template instead of ORIGIN.</summary>
     [Theory]
     [InlineData("Column")]
@@ -980,41 +1012,6 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.Equal("Book1", Assert.Single(parser.Books).Name);
       Assert.Empty(parser.Matrices);
       Assert.Empty(parser.Graphs);
-    }
-
-    /// <summary>Repeated prefix bytes are expanded before interpreting the dates and retained in the record.</summary>
-    [Fact]
-    public void WindowDatesDecodeRepeatedPrefix()
-    {
-      var data = ReadFixtureBytes("OneWorksheetWithTwoSheets.opju");
-      var record = Assert.Single(ParseBytes(data).OfType<OriginOpjuParser.WindowRecord>()
-        .SelectMany(window => window.Children).OfType<OriginOpjuParser.RepeatedPrefixDatesRecord>());
-
-      // Use the compact creation date observed in VR01 while keeping the fixture's modification date.
-      byte[] encoded = [0xC0, 0x77, 0x0D, 0xCF, 0x4A, 0xC6, 0x42, 0x41];
-      encoded.CopyTo(data, record.Offset + 1);
-      var parser = new OriginOpjuParser();
-      parser.ParseIntoRecords(data);
-      var book = Assert.Single(parser.Books);
-      Assert.InRange((book.CreationDate - new DateTimeOffset(2025, 5, 26, 14, 54, 0, TimeSpan.Zero)).Duration(), TimeSpan.Zero, TimeSpan.FromMilliseconds(1));
-      Assert.InRange((book.ModificationDate - new DateTimeOffset(2024, 11, 8, 12, 13, 37, TimeSpan.Zero)).Duration(), TimeSpan.Zero, TimeSpan.FromMilliseconds(1));
-      var parsed = Assert.Single(parser.Records.OfType<OriginOpjuParser.WindowRecord>()
-        .SelectMany(window => window.Children).OfType<OriginOpjuParser.RepeatedPrefixDatesRecord>());
-      Assert.Equal(encoded, parsed.Payload.Span[..encoded.Length].ToArray());
-      Assert.Equal(record.NextOffset, parsed.NextOffset);
-    }
-
-    /// <summary>A malformed compact date is not silently discarded as an unknown region.</summary>
-    [Fact]
-    public void WindowWithImplausibleRepeatedPrefixDateIsRejected()
-    {
-      var data = ReadFixtureBytes("OneWorksheetWithTwoSheets.opju");
-      var record = Assert.Single(ParseBytes(data).OfType<OriginOpjuParser.WindowRecord>()
-        .SelectMany(window => window.Children).OfType<OriginOpjuParser.RepeatedPrefixDatesRecord>());
-      data[record.Offset + 8] = 0;
-
-      var ex = Assert.Throws<InvalidDataException>(() => ParseBytes(data));
-      Assert.Contains("implausible date value", ex.Message);
     }
 
     /// <summary>

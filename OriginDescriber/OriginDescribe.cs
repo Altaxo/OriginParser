@@ -1,10 +1,16 @@
 ﻿// Describe Origin projects as JSON using the Origin COM automation server.
-// Usage from the OriginDescriber directory: dotnet run -- <folder> [--refresh]
+// Usage from the OriginDescriber directory: dotnet run -- <folder> [--refresh] [--recursively] [--fulldata]
+// --recursively also searches subfolders; inaccessible folders are ignored.
 // Requires the .NET 11 SDK, Windows, and a licensed Origin installation.
 // If Origin is installed elsewhere, set ORIGIN_INTEROP_DLL to its matching
 // Interop.Origin.dll before running. Projects are opened read-only. Existing JSON
 // files are skipped unless --refresh is supplied; column previews contain up to
-// three rows. A .opj and .opju with the same base name cannot share a .json.
+// three rows unless --fulldata is given, which outputs all rows. Loose datasets
+// are listed separately, not as workbook windows. Column format metadata includes
+// Origin's raw format codes; unresolved display names are null and custom display
+// strings are reported separately. Column index is zero-based, width is in
+// character units, and rows is the column's data row count. Refresh existing JSON
+// to include new metadata. A .opj and .opju with the same base name cannot share a .json.
 
 using System;
 using System.Collections;
@@ -52,6 +58,13 @@ string od_layout_names()
         result += page.GetName() + ""|"";
     return result;
 }
+string od_loose_dataset_names()
+{
+    string result;
+    foreach(string name in Project.LooseDatasetNames)
+        result += name + ""|"";
+    return result;
+}
 string od_layout_objects(string name)
 {
     Layout layout(name);
@@ -77,13 +90,33 @@ string od_layout_object_info(string name, string object_name)
     private static readonly string[] Designations = {
         "Y", "None", "Y error", "X", "Label", "Z", "X error", "Group", "Subject"
     };
+    // Origin's built-in time subformats are indexed in display order.
+    private static readonly string[] TimeDisplayFormats = {
+        "HH:mm", "HH", "HH:mm:ss", "HH:mm:ss.##", "hh pm", "hh:mm pm",
+        "mm:ss", "mm:ss.##", "HHmm", "HHmmss", "HH:mm:ss.###", "DDD",
+        "DDD:HH", "DDD:HH:mm", "DDD:HH:mm:ss", "DDD:HH:mm:ss.##", "DDD:HH:mm:ss.######"
+    };
 
     internal static int Run(string[] args)
     {
-        if (args.Length < 1 || args.Length > 2 || (args.Length == 2 && args[1] != "--refresh"))
+        if (args.Length < 1)
         {
-            Console.Error.WriteLine("Usage: dotnet run -- <folder> [--refresh]");
+            Console.Error.WriteLine("Usage: dotnet run -- <folder> [--refresh] [--recursively] [--fulldata]");
             return 2;
+        }
+        bool refresh = false;
+        bool recursive = false;
+        bool fullData = false;
+        foreach (string arg in args.Skip(1))
+        {
+            if (arg == "--refresh") refresh = true;
+            else if (arg == "--recursively") recursive = true;
+            else if (arg == "--fulldata") fullData = true;
+            else
+            {
+                Console.Error.WriteLine("Usage: dotnet run -- <folder> [--refresh] [--recursively] [--fulldata]");
+                return 2;
+            }
         }
 
         string helperDirectory = null;
@@ -91,17 +124,15 @@ string od_layout_object_info(string name, string object_name)
         {
             string folder = Path.GetFullPath(args[0]);
             if (!Directory.Exists(folder)) throw new DirectoryNotFoundException(folder);
-            string[] projects = Directory.GetFiles(folder, "*", SearchOption.AllDirectories)
-                .Where(p => String.Equals(Path.GetExtension(p), ".opju", StringComparison.OrdinalIgnoreCase)
-                         || String.Equals(Path.GetExtension(p), ".opj", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
+            var found = new List<string>();
+            CollectProjects(folder, found, recursive);
+            string[] projects = found.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
             var collisions = projects.GroupBy(p => Path.ChangeExtension(p, ".json"), StringComparer.OrdinalIgnoreCase)
                 .Where(g => g.Count() > 1).ToList();
             if (collisions.Count != 0)
                 throw new InvalidOperationException("Projects have conflicting JSON names: " +
                     String.Join("; ", collisions.Select(g => String.Join(", ", g.ToArray())).ToArray()));
             Console.WriteLine("{0} project files found", projects.Length);
-            bool refresh = args.Length == 2;
             var pending = projects.Where(p => refresh || !File.Exists(Path.ChangeExtension(p, ".json"))).ToArray();
             if (pending.Length == 0) return 0;
 
@@ -125,7 +156,7 @@ string od_layout_object_info(string name, string object_name)
                 try
                 {
                     if (!app.Load(project, true)) throw new InvalidOperationException("Origin could not open the project");
-                    var description = Describe(project);
+                    var description = Describe(project, fullData);
                     string json = JsonSerializer.Serialize(description, new JsonSerializerOptions { MaxDepth = 200, WriteIndented = true });
                     WriteOutput(Path.ChangeExtension(project, ".json"), json, refresh);
                 }
@@ -165,6 +196,30 @@ string od_layout_object_info(string name, string object_name)
         }
     }
 
+    // Collects .opj/.opju files from a folder; with recursive=true also from
+    // subfolders. Folders that cannot be accessed are silently skipped.
+    private static void CollectProjects(string folder, List<string> projects, bool recursive)
+    {
+        try
+        {
+            foreach (string file in Directory.GetFiles(folder))
+            {
+                string extension = Path.GetExtension(file);
+                if (String.Equals(extension, ".opju", StringComparison.OrdinalIgnoreCase)
+                    || String.Equals(extension, ".opj", StringComparison.OrdinalIgnoreCase))
+                    projects.Add(file);
+            }
+        }
+        catch (UnauthorizedAccessException) { }
+        catch (IOException) { }
+        if (!recursive) return;
+        string[] subfolders;
+        try { subfolders = Directory.GetDirectories(folder); }
+        catch (UnauthorizedAccessException) { return; }
+        catch (IOException) { return; }
+        foreach (string subfolder in subfolders) CollectProjects(subfolder, projects, recursive);
+    }
+
     private static void Execute(string script)
     {
         if (!app.Execute(script, Type.Missing))
@@ -187,7 +242,7 @@ string od_layout_object_info(string name, string object_name)
         return Double.IsNaN(value) || Double.IsInfinity(value) ? null : (object)value;
     }
 
-    private static IDictionary<string, object> Describe(string project)
+    private static IDictionary<string, object> Describe(string project, bool fullData)
     {
         var result = new Dictionary<string, object>();
         result["project"] = Path.GetFileName(project);
@@ -199,14 +254,15 @@ string od_layout_object_info(string name, string object_name)
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (PageBase page in app.PageBases)
         {
-            windows.Add(DescribePage(page, layouts));
+            windows.Add(DescribePage(page, layouts, fullData));
             seen.Add(page.Name);
         }
         foreach (Note note in app.Notes)
         {
-            if (seen.Add(note.Name)) windows.Add(DescribePage((PageBase)note, layouts));
+            if (seen.Add(note.Name)) windows.Add(DescribePage((PageBase)note, layouts, fullData));
         }
         result["windows"] = windows;
+        result["looseDatasets"] = Names("od_loose_dataset_names()$");
         return result;
     }
 
@@ -216,7 +272,7 @@ string od_layout_object_info(string name, string object_name)
         foreach (Folder child in folder.Folders) AddFolders(child, result);
     }
 
-    private static IDictionary<string, object> DescribePage(PageBase page, HashSet<string> layouts)
+    private static IDictionary<string, object> DescribePage(PageBase page, HashSet<string> layouts, bool fullData)
     {
         string name = page.Name;
         string[] dates = LabTalkString("od_dates(\"" + name + "\")$").Split('|');
@@ -242,7 +298,7 @@ string od_layout_object_info(string name, string object_name)
         else if (page.Type == (int)PAGETYPES.OPT_WORKSHEET)
         {
             result["type"] = "workbook";
-            result["sheets"] = WorksheetSheets((Page)page);
+            result["sheets"] = WorksheetSheets((Page)page, fullData);
         }
         else if (page.Type == (int)PAGETYPES.OPT_MATRIX)
         {
@@ -285,7 +341,7 @@ string od_layout_object_info(string name, string object_name)
         }
     }
 
-    private static List<object> WorksheetSheets(Page page)
+    private static List<object> WorksheetSheets(Page page, bool fullData)
     {
         var sheets = new List<object>();
         foreach (Layer layer in page.Layers)
@@ -300,21 +356,142 @@ string od_layout_object_info(string name, string object_name)
             foreach (Column column in sheet.Columns)
             {
                 int code = (int)column.Type;
-                Array data = column.GetData(ARRAYDATAFORMAT.ARRAY1D_VARIANT, 0, 2, 0) as Array;
+                COLDATAFORMAT dataFormat = column.DataFormat;
+                int displayFormat = column.DisplayFormat;
+                // Preview mode reads rows 0-2; --fulldata reads every row of the column.
+                int lastRow = fullData ? Math.Max(0, column.Rows - 1) : 2;
+                Array data = column.GetData(ARRAYDATAFORMAT.ARRAY1D_VARIANT, 0, lastRow, 0) as Array;
                 var preview = new List<object>();
                 if (data != null)
                     foreach (object value in data) preview.Add(JsonValue(value));
-                columns.Add(new Dictionary<string, object> {
+                var columnEntry = new Dictionary<string, object> {
                     { "shortName", column.Name }, { "longName", column.LongName },
                     { "units", column.Units }, { "comments", column.Comments },
+                    { "index", column.Index }, { "dataset", column.GetDatasetName() }, { "range", column.Range },
+                    { "rows", column.Rows }, { "width", Number(column.GetNumProp("width")) }, { "visible", column.Show != 0 },
                     { "designation", code >= 0 && code < Designations.Length ? Designations[code] : "unknown (" + code + ")" },
-                    { "formula", column.GetStrProp("formula") }, { "firstRows", preview }
-                });
+                    { "designationCode", code },
+                    { "format", ColumnFormat(dataFormat) }, { "dataFormatCode", (int)dataFormat },
+                    { "numericDataType", NumericDataType(dataFormat) },
+                    { "displayFormat", ColumnDisplayFormat(dataFormat, displayFormat) },
+                    { "displayFormatCode", displayFormat }, { "customDisplay", column.CustomDisplay },
+                    { "digitMode", column.DigitMode.ToString() }, { "digits", column.Digits },
+                    { "evenSampling", column.EvenSampling },
+                    { "formula", column.GetStrProp("formula") }, { "formulaRange", column.GetStrProp("formularange") },
+                    { "formulaScript", column.GetStrProp("script") }, { "pythonFormula", column.GetStrProp("py") },
+                    { "formulaRecalculateCode", Number(column.GetNumProp("svrm")) },
+                    { "mirrorSource", column.GetStrProp("link") }, { "firstRows", preview }
+                };
+                if (dataFormat == COLDATAFORMAT.DF_TEXT)
+                    columnEntry["textWidth"] = Number(column.GetNumProp("twidth"));
+                double filterCode = column.GetNumProp("filter");
+                if (filterCode != 0)
+                    columnEntry["filter"] = new Dictionary<string, object> {
+                        { "typeCode", Number(filterCode) }, { "enabled", column.GetNumProp("filterenabled") != 0 },
+                        { "expression", column.GetStrProp("filter") }, { "variable", column.GetStrProp("filterx") },
+                        { "preScript", column.GetStrProp("filterprescript") }
+                    };
+                bool isCategorical = column.GetNumProp("iscat") != 0;
+                columnEntry["isCategorical"] = isCategorical;
+                if (isCategorical)
+                {
+                    // COM returns the category map as a variant array.
+                    object rawCategories = column.CategMapCategories;
+                    if (rawCategories != null && !(rawCategories is Array))
+                        throw new InvalidOperationException("Unexpected category map for " + column.Range);
+                    List<object> categories = null;
+                    if (rawCategories is Array categoryArray)
+                    {
+                        categories = new List<object>();
+                        foreach (object value in categoryArray) categories.Add(JsonValue(value));
+                    }
+                    columnEntry["categorical"] = new Dictionary<string, object> {
+                        { "type", column.CategMapType.ToString() }, { "typeCode", (int)column.CategMapType },
+                        { "sortCode", column.CategMapSort }, { "categories", categories }
+                    };
+                }
+                columns.Add(columnEntry);
             }
             entry["columns"] = columns;
             sheets.Add(entry);
         }
         return sheets;
+    }
+
+    private static string ColumnFormat(COLDATAFORMAT format)
+    {
+        switch (format)
+        {
+            case COLDATAFORMAT.DF_TEXT_NUMERIC: return "TextNumeric";
+            case COLDATAFORMAT.DF_TEXT: return "Text";
+            case COLDATAFORMAT.DF_TIME: return "Time";
+            case COLDATAFORMAT.DF_DATE: return "Date";
+            case COLDATAFORMAT.DF_MONTH: return "Month";
+            case COLDATAFORMAT.DF_WEEKDAY: return "Weekday";
+            default: return NumericDataType(format) != null ? "Numeric" : "Unknown";
+        }
+    }
+
+    private static string NumericDataType(COLDATAFORMAT format)
+    {
+        switch (format)
+        {
+            case COLDATAFORMAT.DF_DOUBLE: return "Double";
+            case COLDATAFORMAT.DF_FLOAT: return "Float";
+            case COLDATAFORMAT.DF_SHORT: return "Int16";
+            case COLDATAFORMAT.DF_LONG: return "Int32";
+            case COLDATAFORMAT.DF_CHAR: return "Int8";
+            case COLDATAFORMAT.DF_BYTE: return "UInt8";
+            case COLDATAFORMAT.DF_USHORT: return "UInt16";
+            case COLDATAFORMAT.DF_ULONG: return "UInt32";
+            case COLDATAFORMAT.DF_COMPLEX: return "Complex";
+            default: return null;
+        }
+    }
+
+    private static string ColumnDisplayFormat(COLDATAFORMAT format, int displayFormat)
+    {
+        if (format == COLDATAFORMAT.DF_TIME)
+            return displayFormat >= 0 && displayFormat < TimeDisplayFormats.Length ? TimeDisplayFormats[displayFormat] : null;
+        if (format == COLDATAFORMAT.DF_MONTH || format == COLDATAFORMAT.DF_WEEKDAY)
+        {
+            string[] names = format == COLDATAFORMAT.DF_MONTH
+                ? new[] { "Abbreviated month", "Full month", "First letter of month" }
+                : new[] { "Abbreviated weekday", "Full weekday", "First letter of weekday" };
+            return displayFormat >= 0 && displayFormat < names.Length ? names[displayFormat] : null;
+        }
+        if (format == COLDATAFORMAT.DF_DATE)
+        {
+            // The first date formats depend on the Windows locale; global custom
+            // formats depend on Origin's settings, so do not guess their patterns.
+            switch (displayFormat)
+            {
+                case 0: return "System short date";
+                case 1: return "System long date";
+                case 9: return "System short date HH:mm";
+                case 10: return "System short date HH:mm:ss";
+                case 11: return "yyMMdd";
+                case 12: return "yyMMdd HH:mm";
+                case 13: return "yyMMdd HH:mm:ss";
+                case 14: return "yyMMdd HHmm";
+                case 15: return "yyMMdd HHmmss";
+                default: return null;
+            }
+        }
+        if (format == COLDATAFORMAT.DF_TEXT_NUMERIC || NumericDataType(format) != null)
+        {
+            switch (displayFormat)
+            {
+                case 0: return "Decimal";
+                case 1: return "Scientific";
+                case 2: return "Engineering";
+                case 3: return "Decimal with separators";
+                case 4: return "Scientific";
+                case 5: return "Custom";
+                default: return null;
+            }
+        }
+        return null;
     }
 
     private static object JsonValue(object value)

@@ -1,0 +1,14 @@
+{
+  "project": "TwoFoldersOneSubfolder.opju",
+  "folders": [
+    "/TwoFoldersOneSubfolder/",
+    "/TwoFoldersOneSubfolder/\u00DCberlingen/",
+    "/TwoFoldersOneSubfolder/M\u00FCnchen/",
+    "/TwoFoldersOneSubfolder/\u00DCberlingen 2/",
+    "/TwoFoldersOneSubfolder/M\u00FCnchen 2/",
+    "/TwoFoldersOneSubfolder/M\u00FCnchen 2/\u00C4sund/",
+    "/TwoFoldersOneSubfolder/\u00DCberlingen 3/"
+  ],
+  "windows": [],
+  "looseDatasets": []
+}

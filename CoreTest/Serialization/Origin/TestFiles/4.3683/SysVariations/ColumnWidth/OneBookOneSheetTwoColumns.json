@@ -1,0 +1,108 @@
+{
+  "project": "OneBookOneSheetTwoColumns.opju",
+  "folders": [
+    "/OneBookOneSheetTwoColumns/",
+    "/OneBookOneSheetTwoColumns/\u00DCberlingen/"
+  ],
+  "windows": [
+    {
+      "name": "Biro",
+      "longName": "Bauerfeind",
+      "folder": "/OneBookOneSheetTwoColumns/\u00DCberlingen/",
+      "created": "12.11.2026 17:57:38",
+      "modified": "13.11.2026 12:10:17",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "\u00C4nderung",
+          "longName": "",
+          "comment": "",
+          "rows": 7,
+          "columnCount": 2,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "",
+              "units": "",
+              "comments": "In sheet \u00C4nderung",
+              "index": 0,
+              "dataset": "Biro_A",
+              "range": "[Biro]\u00C4nderung!Col(A)",
+              "rows": 6,
+              "width": 31,
+              "visible": true,
+              "designation": "X",
+              "designationCode": 3,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                1,
+                2,
+                3,
+                "A",
+                "B",
+                "C"
+              ],
+              "isCategorical": false
+            },
+            {
+              "shortName": "B",
+              "longName": "",
+              "units": "",
+              "comments": "In sheet \u00C4nderung",
+              "index": 1,
+              "dataset": "Biro_B",
+              "range": "[Biro]\u00C4nderung!Col(B)",
+              "rows": 7,
+              "width": 17,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "Numeric",
+              "dataFormatCode": 0,
+              "numericDataType": "Double",
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                4,
+                5,
+                6,
+                4,
+                5,
+                6,
+                7
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

@@ -302,6 +302,10 @@ namespace Altaxo.Serialization.Origin.Opju
         return values;
       }
 
+      // A run of a single value stores no pair byte at all: the difference bytes follow the run control directly.
+      if (count == 1)
+        return DecodeLiteralRun(data, ref position, count, blockOffset, blanksAreEmpty, skipPairByte: false);
+
       ++position;
 
       ulong previous = 0;
@@ -351,6 +355,65 @@ namespace Altaxo.Serialization.Origin.Opju
       // The second nibble of a pair byte is unused when the run holds an odd number of values.
       if ((count & 1) != 0 && (pairByte & 0xF0) != 0)
         throw new InvalidDataException($"The literal run of the value block at offset {blockOffset:X} ends with a pair byte that announces a value behind the end of the run.");
+
+      return values;
+    }
+
+    /// <summary>Decodes a literal run of exactly one double value, whose difference bytes follow the run control directly.</summary>
+    /// <param name="data">The bytes of the value block.</param>
+    /// <param name="position">On input the offset of the first difference byte, on output the offset behind it.</param>
+    /// <param name="count">The number of values of the run, which is one.</param>
+    /// <param name="blockOffset">The offset of the introducing 0x0A byte, used for the diagnostics only.</param>
+    /// <param name="blanksAreEmpty">Whether the marker for "this cell and the rest of the column are empty" yields an
+    /// empty value instead of a value that is not a number.</param>
+    /// <param name="skipPairByte">Whether the byte at the current position is a pair byte that must be skipped.</param>
+    /// <returns>The decoded values of the run.</returns>
+    static List<Variant> DecodeLiteralRun(ReadOnlySpan<byte> data, ref int position, uint count, int blockOffset, bool blanksAreEmpty, bool skipPairByte)
+    {
+      var values = new List<Variant>((int)count);
+
+      if (skipPairByte)
+        ++position;
+
+      ulong previous = 0;
+      var fcm = new ulong[4096];
+      var dfcm = new ulong[4096];
+      int fcmHash = 0;
+      int dfcmHash = 0;
+
+      for (uint j = 0; j < count; ++j)
+      {
+        RequireInsideBlock(data, position, blockOffset);
+        var pairByte = data[position];
+        ++position;
+
+        var code = pairByte & 0x0F;
+        var size = code & 0x07;
+        if (size >= 4)
+          ++size;
+        if (data.Length - position < size)
+          throw new InvalidDataException($"The difference bytes of the literal run at offset {position:X} of the value block at offset {blockOffset:X} reach behind the end of the block.");
+
+        ulong difference = 0;
+        for (int k = 0; k < size; ++k)
+          difference |= (ulong)data[position + k] << (8 * k);
+        position += size;
+
+        var predicted = (code & 8) == 0 ? fcm[fcmHash] : unchecked(previous + dfcm[dfcmHash]);
+        var bits = predicted ^ difference;
+        fcm[fcmHash] = bits;
+        fcmHash = (int)(((uint)fcmHash << 6 ^ bits >> 48) & 0xfff);
+
+        var delta = unchecked(bits - previous);
+        dfcm[dfcmHash] = delta;
+        dfcmHash = (int)(((uint)dfcmHash << 2 ^ delta >> 40) & 0xfff);
+
+        previous = bits;
+
+        var value = BitConverter.Int64BitsToDouble(unchecked((long)bits));
+        // Origin marks a blank cell with a magic double instead of leaving the bits at zero.
+        values.Add(value == BlankDouble ? default : new Variant(value));
+      }
 
       return values;
     }

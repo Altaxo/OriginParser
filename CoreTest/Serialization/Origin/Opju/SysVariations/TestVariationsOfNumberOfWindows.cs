@@ -32,32 +32,41 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
   /// <summary>Tests parsing of mixed OPJU window kinds and their metadata.</summary>
   public class TestVariationsOfNumberOfWindows
   {
-    /// <summary>Checks the expected worksheet, matrix, graph, and note windows.</summary>
+    /// <summary>Checks the expected worksheet, matrix, graph, image, layout, and note windows.</summary>
     [Theory]
-    [InlineData("OneEmptyWorksheet.opju", 1, 0, 0, 0)]
-    [InlineData("OneEmptyWorksheet_OneEmptyWorksheet.opju", 2, 0, 0, 0)]
-    [InlineData("OneEmptyWorksheet_OneGraph.opju", 1, 0, 1, 0)]
-    [InlineData("OneEmptyWorksheet_OneMatrix.opju", 1, 1, 0, 0)]
-    [InlineData("OneEmptyWorksheet_OneMatrixOneWorksheet.opju", 2, 1, 0, 0)]
-    [InlineData("OneEmptyWorksheet_OneMatrixOneWorksheetOneNote.opju", 2, 1, 0, 1)]
-    [InlineData("OneEmptyWorksheet_OneNote.opju", 1, 0, 0, 1)]
-    [InlineData("OneEmptyWorksheet_TwoEmptyWorksheets.opju", 3, 0, 0, 0)]
-    [InlineData("OneGraph.opju", 0, 0, 1, 0)]
-    [InlineData("OneNote.opju", 0, 0, 0, 1)]
-    [InlineData("TwoNotes.opju", 0, 0, 0, 2)]
-    public void ExpectNumberOfWindows(string shortFileName, int expectedNumberOfWorksheets, int expectedNumberOfMatrices, int expectedNumberOfGraphs, int expectedNumberOfNotes)
+    [InlineData("OneEmptyWorksheet.opju", 1, 0, 0, 0, 0, 0, 0)]
+    [InlineData("OneEmptyWorksheet_OneEmptyWorksheet.opju", 2, 0, 0, 0, 0, 0, 0)]
+    [InlineData("OneEmptyWorksheet_OneGraph.opju", 1, 0, 1, 0, 0, 0, 0)]
+    [InlineData("OneEmptyWorksheet_OneMatrix.opju", 1, 1, 0, 0, 0, 0, 0)]
+    [InlineData("OneEmptyWorksheet_OneMatrixOneWorksheet.opju", 2, 1, 0, 0, 0, 0, 0)]
+    [InlineData("OneEmptyWorksheet_OneMatrixOneWorksheetOneNote.opju", 2, 1, 0, 0, 0, 0, 1)]
+    [InlineData("OneEmptyWorksheet_OneNote.opju", 1, 0, 0, 0, 0, 0, 1)]
+    [InlineData("OneEmptyWorksheet_TwoEmptyWorksheets.opju", 3, 0, 0, 0, 0, 0, 0)]
+    [InlineData("OneGraph.opju", 0, 0, 1, 0, 0, 0, 0)]
+    [InlineData("OneNote.opju", 0, 0, 0, 0, 0, 0, 1)]
+    [InlineData("TwoNotes.opju", 0, 0, 0, 0, 0, 0, 2)]
+    [InlineData("OneEmptyWorksheet_OneLayout.opju", 1, 0, 0, 0, 0, 1, 0)]
+    [InlineData("OneEmptyWorksheet_OneFigure.opju", 1, 0, 0, 0, 1, 0, 0)]
+    [InlineData("OneEmptyWorksheet_OneFunction.opju", 1, 0, 0, 1, 0, 0, 0)]
+    public void ExpectNumberOfWindows(string shortFileName, int expectedNumberOfWorkbooks, int expectedNumberOfMatrices, int expectedNumberOfGraphs, int expectedNumberOfFunctions, int expectedNumberOfImages, int expectedNumberOfLayouts, int expectedNumberOfNotes)
     {
       var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfWindows", shortFileName);
       using var stream = File.OpenRead(path);
       var parser = new OriginOpjuParser(stream);
       Assert.Equal("4.3683", parser.FormatVersion);
+      Assert.Equal(expectedNumberOfWorkbooks, parser.Books.Count);
+      Assert.Equal(expectedNumberOfMatrices, parser.Matrices.Count);
+      Assert.Equal(expectedNumberOfGraphs + expectedNumberOfFunctions, parser.Graphs.Count);
+      Assert.Equal(expectedNumberOfImages, parser.Images.Count);
+      Assert.Equal(expectedNumberOfLayouts, parser.Layouts.Count);
+      Assert.Equal(expectedNumberOfNotes, parser.Notes.Count);
 
       // Worksheets 
-      if (expectedNumberOfWorksheets > 0)
+      if (expectedNumberOfWorkbooks > 0)
         ExpectWorksheet_Biro(parser, shortFileName);
-      if (expectedNumberOfWorksheets > 1)
+      if (expectedNumberOfWorkbooks > 1)
         ExpectWorksheet_Mira(parser, shortFileName);
-      if (expectedNumberOfWorksheets > 2)
+      if (expectedNumberOfWorkbooks > 2)
         ExpectWorksheet_Annika(parser, shortFileName);
 
 
@@ -69,6 +78,17 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
       if (expectedNumberOfGraphs > 0)
         ExpectGraph_Valencia(parser, shortFileName);
 
+      // Functions
+      if (expectedNumberOfFunctions > 0)
+        ExpectFunction_Function1(parser, shortFileName);
+
+      if (expectedNumberOfImages > 0)
+        ExpectImage_Fig10(parser, shortFileName);
+
+      // Layouts
+      if (expectedNumberOfLayouts > 0)
+        ExpectLayout_Layout1(parser, shortFileName);
+
       // Notes
       if (expectedNumberOfNotes > 0)
         ExpectNote_Lenja(parser, shortFileName);
@@ -76,6 +96,68 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
         ExpectNote_Lissabon(parser, shortFileName);
 
 
+    }
+
+    [Fact]
+    public void FigureAndGraphCanBeParsedTogether()
+    {
+      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfWindows", "OneEmptyWorksheet_OneFigure_OneGraph.opju");
+      using var stream = File.OpenRead(path);
+      var parser = new OriginOpjuParser(stream);
+
+      Assert.Single(parser.Books);
+      Assert.Equal("Fig10", Assert.Single(parser.Images).Name);
+      Assert.Equal("Graph1", Assert.Single(parser.Graphs).Name);
+
+      var closingRecords = parser.Records.OfType<OriginOpjuParser.TLVRecord>()
+        .Where(record => record.Offset >= 0xAAE5 && record.Offset < 0xAB3F)
+        .ToArray();
+      Assert.Equal(6, closingRecords.Length);
+      Assert.All(closingRecords, record =>
+      {
+        Assert.IsType<OriginOpjuParser.TLVRecord>(record);
+        Assert.Equal(0x80, record.Tag);
+        Assert.Equal(13, record.Payload.Length);
+        Assert.Equal(0xAF, record.Payload.Span[^1]);
+      });
+      Assert.Equal(0xAB3F, closingRecords[^1].NextOffset);
+
+      var separators = parser.Records.OfType<OriginOpjuParser.Separator000ARecord>()
+        .Where(record => record.Offset >= 0xAB3F && record.Offset < 0xAB4D)
+        .ToArray();
+      Assert.Equal(new[] { 0xAB3F, 0xAB46 }, separators.Select(record => record.Offset).ToArray());
+      Assert.All(separators, record => Assert.Equal(7, record.Payload.Length));
+      Assert.Equal(0xC5D9, Assert.Single(parser.Records.OfType<OriginOpjuParser.WindowSectionTerminatorRecord>()).Offset);
+    }
+
+    [Fact]
+    public void FunctionFormulaMustBeTerminatedWithinItsWidth()
+    {
+      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfWindows", "OneEmptyWorksheet_OneFunction.opju");
+      var data = File.ReadAllBytes(path);
+      var parser = new OriginOpjuParser(new MemoryStream(data));
+      var formula = Assert.Single(parser.Records.OfType<OriginOpjuParser.ValueBlockRecord>());
+      data[formula.NextOffset - 1] = (byte)'X';
+
+      var error = Assert.Throws<InvalidDataException>(() => new OriginOpjuParser(new MemoryStream(data)));
+      Assert.Contains("function formula", error.Message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DamagedImagePageIsRejected(bool damageLength)
+    {
+      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfWindows", "OneEmptyWorksheet_OneFigure.opju");
+      var data = File.ReadAllBytes(path);
+      var parser = new OriginOpjuParser(new MemoryStream(data));
+      var page = Assert.Single(parser.Records.OfType<OriginOpjuParser.ImageMediaPageRecord>());
+      if (damageLength)
+        data[page.Offset + 1]--;
+      else
+        data[page.NextOffset] = 1;
+
+      Assert.Throws<InvalidDataException>(() => new OriginOpjuParser(new MemoryStream(data)));
     }
 
     /// <summary>Checks metadata for the Biro worksheet in a project fixture.</summary>
@@ -162,6 +244,69 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
       Assert.Equal("This is the graph window V_a_l_e_n_c_i_a", graph.Comment);
     }
 
+    /// <summary>Checks metadata for the Function1 function in a project fixture.</summary>
+    /// <param name="parser">The parsed project.</param>
+    /// <param name="shortFileName">The fixture name used in failure messages.</param>
+    void ExpectFunction_Function1(OriginOpjuParser parser, string shortFileName)
+    {
+      var graph = parser.Graphs.Where(w => w.Name == "Function1").FirstOrDefault();
+      Assert.True(graph is not null, $"Expected to find a graph named 'Function1' in file {shortFileName}, but it was not found.");
+      Assert.Equal("Function1", graph.Name);
+      Assert.Equal("Möllerstadt", graph.LongName);
+      Assert.Equal("München", graph.FolderName);
+      Assert.Equal("This is F_u_n_c_t_i_o_n_1", graph.Comment);
+      Assert.True(graph.IsPreviewImageAvailable);
+      var formula = Assert.Single(parser.Records.OfType<OriginOpjuParser.ValueBlockRecord>());
+      Assert.Equal(OriginOpjuParser.ValueBlockItemType.Function, formula.Item.ItemType);
+      Assert.Equal("2+7*sin(x)\0", System.Text.Encoding.UTF8.GetString(formula.Payload.Span[3..]));
+    }
+
+    /// <summary>Checks metadata for the Fig10 image in a project fixture.</summary>
+    /// <param name="parser">The parsed project.</param>
+    /// <param name="shortFileName">The fixture name used in failure messages.</param>
+    void ExpectImage_Fig10(OriginOpjuParser parser, string shortFileName)
+    {
+      var image = parser.Images.Where(w => w.Name == "Fig10").FirstOrDefault();
+      Assert.True(image is not null, $"Expected to find an image named 'Fig10' in file {shortFileName}, but it was not found.");
+      Assert.Equal("Fig10", image.Name);
+      Assert.Equal("Man_Graph2D_Intro_Fig010.png", image.LongName);
+      Assert.Equal("München", image.FolderName);
+      Assert.Equal("This is Figure 10", image.Comment);
+      Assert.False(image.IsPreviewImageAvailable);
+      Assert.Throws<InvalidOperationException>(() => image.GetPreviewImageStream());
+      using var content = image.GetImageStream();
+      Assert.False(content.CanWrite);
+      Assert.Equal(33901, content.Length);
+      Assert.Equal("C747CFBA0F7AA6C24859B48A92C5F5B5CF6FB8042107A41B8BE865B9FAE55BA0", Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content)));
+      var page = Assert.Single(parser.Records.OfType<OriginOpjuParser.ImageMediaPageRecord>());
+      Assert.Equal(0x24e3, page.Offset);
+      Assert.Equal(0x856bu, page.UncompressedLength);
+      Assert.Equal(0x83b3, page.CompressedData.Length);
+      var description = Assert.Single(parser.Records.OfType<OriginOpjuParser.WindowRecord>().Where(record => record.Name == "Fig10"));
+      Assert.Same(image, parser.ParseWindowRecordToDOM(description));
+      Assert.Single(parser.Books);
+      var imageRecords = parser.Records.SkipWhile(record => record.Offset < description.Offset)
+        .TakeWhile(record => record is not OriginOpjuParser.WindowSectionTerminatorRecord).ToArray();
+      Assert.All(imageRecords.Zip(imageRecords.Skip(1)), pair => Assert.Equal(pair.First.NextOffset, pair.Second.Offset));
+      Assert.Equal(Assert.Single(parser.Records.OfType<OriginOpjuParser.WindowSectionTerminatorRecord>()).Offset, imageRecords[^1].NextOffset);
+    }
+
+    /// <summary>Checks metadata for the Layout1 layout in a project fixture.</summary>
+    /// <param name="parser">The parsed project.</param>
+    /// <param name="shortFileName">The fixture name used in failure messages.</param>
+    void ExpectLayout_Layout1(OriginOpjuParser parser, string shortFileName)
+    {
+      var layout = parser.Layouts.Where(w => w.Name == "Layout1").FirstOrDefault();
+      Assert.True(layout is not null, $"Expected to find layout named 'Layout1' in file {shortFileName}, but it was not found.");
+      Assert.Equal("Layout1", layout.Name);
+      Assert.Equal("DrögeDrä", layout.LongName);
+      Assert.Equal("München", layout.FolderName);
+      Assert.Equal("This is L_a_y_o_u_t_1", layout.Comment);
+      Assert.True(layout.IsPreviewImageAvailable);
+      using var preview = layout.GetPreviewImageStream();
+      Assert.Equal(0x89, preview.ReadByte());
+    }
+
     /// <summary>Checks metadata and text for the Lenja note in a project fixture.</summary>
     /// <param name="parser">The parsed project.</param>
     /// <param name="shortFileName">The fixture name used in failure messages.</param>
@@ -189,6 +334,5 @@ namespace Altaxo.Serialization.Origin.Opju.SysVariations
       Assert.Equal("This is the note window L_i_s_s_a_b_o_n", note.Comment);
       Assert.Equal("Here we have the text inside the note window L-i-s-s-a-b-o-n.", note.Text);
     }
-
   }
 }

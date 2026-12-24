@@ -1,0 +1,43 @@
+{
+  "project": "OneEmptyWorksheet_OneNote.opju",
+  "folders": [
+    "/OneEmptyWorksheet_OneNote/",
+    "/OneEmptyWorksheet_OneNote/M\u00FCnchen/",
+    "/OneEmptyWorksheet_OneNote/M\u00FCnchen/Bj\u00F6rn/"
+  ],
+  "windows": [
+    {
+      "name": "Biro",
+      "longName": "\u00C4cht",
+      "folder": "/OneEmptyWorksheet_OneNote/M\u00FCnchen/",
+      "created": "18.11.2026 11:18:53",
+      "modified": "18.11.2026 17:13:29",
+      "comment": "This is the worksheet window B_i_r_o",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "K\u00FCbel",
+          "longName": "",
+          "comment": "",
+          "rows": 0,
+          "columnCount": 0,
+          "columns": []
+        }
+      ]
+    },
+    {
+      "name": "Lenja",
+      "longName": "Kassel",
+      "folder": "/OneEmptyWorksheet_OneNote/M\u00FCnchen/Bj\u00F6rn/",
+      "created": "18.11.2026 14:30:04",
+      "modified": "18.11.2026 17:13:31",
+      "comment": "This is the note window L_e_n_j_a",
+      "typeCode": 5,
+      "type": "notes",
+      "text": "This is content inside the notes window:\r\nHere a second line.",
+      "syntaxCode": 3
+    }
+  ],
+  "looseDatasets": []
+}

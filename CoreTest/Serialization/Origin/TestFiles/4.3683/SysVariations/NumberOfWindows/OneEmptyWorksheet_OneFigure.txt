@@ -1,0 +1,9 @@
+Content of the Origin file
+
+The first window is a Worksheet with Name='Biro', Longname='Ächt' and Comment='This is the worksheet window B_i_r_o'. Worksheet 'Biro' is located in the folder 'München'. Inside of 'Biro' is a sheet 'Kübel'.
+The sheet's dimensions are 14 rows x 0 columns. So it has no content.
+
+The second window is a Figure with Name='Fig10', Longname='Man_Graph2D_Intro_Fig010.png' and Comment='This is Figure 10'. Figure 'Fig10' is located in the folder 'München'.
+
+Changes with respect to the reference file 'OneEmptyWorksheet.opju':
+- added Figure 'Fig10' with the properties described above

@@ -209,6 +209,15 @@ namespace Altaxo.Serialization.Origin.Opju
         position = nextOffset;
       }
 
+      if (kind == WindowKind.Graph)
+      {
+        // The tail of a graph area holds the graph property block and the descriptors of the graph's axes. It is
+        // framed with the same heuristics that fill the gaps between the records, but it is read in the regular
+        // pass, so its records are not marked as filled.
+        ReadGraphAreaTail(data, position, areaEnd);
+        return;
+      }
+
       if (kind is not (WindowKind.Worksheet or WindowKind.Matrix))
         return;
 
@@ -242,12 +251,9 @@ namespace Altaxo.Serialization.Origin.Opju
         var sheetArea = ReadSheetSupplementalBlock(data, sheet.NextOffset, areaEnd);
         var behindDesignations = ReadColumnDesignations(data, window, areaEnd, sheetArea, sheetNumber, columnCount);
 
-        // A sheet without columns is not followed by the tail of a sheet with columns but by a structure that is
-        // not decoded yet, so the run of sheets is not continued there.
-        if (columnCount == 0)
-          return;
-
-        var nextSheetOffset = SkipSheetSeparatorRuns(data, behindDesignations, areaEnd, window, sheetNumber);
+        var nextSheetOffset = columnCount == 0
+          ? SkipEmptySheetSeparatorRuns(data, behindDesignations, areaEnd)
+          : SkipSheetSeparatorRuns(data, behindDesignations, areaEnd, window, sheetNumber);
         if (nextSheetOffset < 0)
           return;
 
@@ -255,6 +261,27 @@ namespace Altaxo.Serialization.Origin.Opju
         _records.Add(new SheetNameRecord { Offset = sheet.Offset, Length = sheet.NextOffset - sheet.Offset, Payload = new ReadOnlyMemory<byte>(data, sheet.Offset, sheet.NextOffset - sheet.Offset), WindowName = window.Name, SheetNumber = sheetNumber, ColumnCount = columnCount, Name = sheet.Name });
         ApplySheetName(window, sheetNumber, columnCount, sheet.Name);
       }
+    }
+
+    /// <summary>Reads the unresolved tail of a graph window area.</summary>
+    /// <param name="data">The complete project bytes.</param>
+    /// <param name="position">The offset behind the area's sequentially parsed, length-delimited records.</param>
+    /// <param name="areaEnd">The offset the tail must not pass.</param>
+    /// <remarks>
+    /// The tail of a graph area holds the graph property block and the descriptors of the graph's axes. It is framed
+    /// with the same heuristics that fill the gaps between the records, but it is read in the regular pass, so its
+    /// records are not marked as filled. The tail ends at the description of the next window; the bytes behind the
+    /// last framed record stay an unknown region.
+    /// </remarks>
+    void ReadGraphAreaTail(byte[] data, int position, int areaEnd)
+    {
+      if (position >= areaEnd)
+        return;
+
+      int tailEnd = FindNextWindowDescription(data, position, areaEnd);
+      var additions = new List<IRecord>();
+      FrameUnknownSpanRecords(data, position, tailEnd, _records[^1], additions);
+      _records.AddRange(additions);
     }
 
     /// <summary>
@@ -314,6 +341,44 @@ namespace Altaxo.Serialization.Origin.Opju
 
       var subHeader = kind == WindowKind.Worksheet ? SheetDescriptionSubHeader : MatrixSheetDescriptionSubHeader;
       return position <= areaEnd - subHeader.Length && data.AsSpan(position, subHeader.Length).SequenceEqual(subHeader);
+    }
+
+    /// <summary>Finds the next description after an empty sheet or returns <c>-1</c> for the last sheet.</summary>
+    int SkipEmptySheetSeparatorRuns(byte[] data, int position, int areaEnd)
+    {
+      for (int guard = 0; guard < 32 && position < areaEnd; ++guard)
+      {
+        if (position + SheetSectionTerminator.Length <= areaEnd &&
+            data.AsSpan(position, SheetSectionTerminator.Length).SequenceEqual(SheetSectionTerminator))
+          return -1;
+
+        if (position + 1 < areaEnd && data[position] == 0x00 && data[position + 1] == 0x80 &&
+            IsSheetDescriptionStart(data, position + 1, areaEnd, WindowKind.Worksheet))
+          return position + 1;
+
+        if (position < areaEnd && data[position] == 0x80 &&
+            IsSheetDescriptionStart(data, position, areaEnd, WindowKind.Worksheet))
+          return position;
+
+        if (position + 9 <= areaEnd && data[position + 8] == 0x0a && IsZeroRun(data, position, 8))
+        {
+          position += 9;
+          continue;
+        }
+        if (position + SheetSeparatorRun.Length <= areaEnd &&
+            data.AsSpan(position, SheetSeparatorRun.Length).SequenceEqual(SheetSeparatorRun))
+        {
+          position += SheetSeparatorRun.Length;
+          continue;
+        }
+        if (position < areaEnd && data[position] == 0x00)
+        {
+          ++position;
+          continue;
+        }
+        break;
+      }
+      return -1;
     }
 
     /// <summary>
@@ -402,7 +467,50 @@ namespace Altaxo.Serialization.Origin.Opju
     int ReadColumnDesignations(byte[] data, WindowRecord window, int areaEnd, int areaPosition, int sheetNumber, int columnCount)
     {
       if (columnCount == 0)
+      {
+        // An empty worksheet has no designation suffix. It still has the same compressed page and page-end
+        // framing as a populated sheet, so walk those blocks before leaving the preview description behind.
+        if (TryReadCompressedWorksheetPage(data, areaPosition, areaEnd, out var emptyParent, out var emptyCompressed))
+        {
+          _records.Add(emptyParent);
+          _records.Add(emptyCompressed);
+          var (trailerOffset, emptyPageEnd) = ReadWorksheetPageEnd(data, emptyCompressed.NextOffset, areaEnd, window, true);
+
+          PageTrailer? pageTrailerRecord = null;
+          Separator000ARecord? pageSeparatorRecord = null;
+          if (_records.Count >= 2)
+          {
+            pageTrailerRecord = _records[^2] as PageTrailer;
+            pageSeparatorRecord = _records[^1] as Separator000ARecord;
+            if (pageTrailerRecord is not null && pageSeparatorRecord is not null)
+              _records.RemoveRange(_records.Count - 2, 2);
+            else
+            {
+              pageTrailerRecord = null;
+              pageSeparatorRecord = null;
+            }
+          }
+
+          var additions = new List<IRecord>();
+          FrameUnknownSpanRecords(data, emptyCompressed.NextOffset, trailerOffset, emptyCompressed, additions);
+          _records.AddRange(additions);
+          if (pageTrailerRecord is not null && pageSeparatorRecord is not null)
+          {
+            _records.Add(pageTrailerRecord);
+            _records.Add(pageSeparatorRecord);
+          }
+          if (emptyPageEnd < areaEnd)
+          {
+            var tailAdditions = new List<IRecord>();
+            FrameUnknownSpanRecords(data, emptyPageEnd, areaEnd, emptyCompressed, tailAdditions);
+            _records.AddRange(tailAdditions);
+          }
+          _records.Sort((left, right) => left.Offset.CompareTo(right.Offset));
+          return emptyPageEnd;
+        }
+
         return areaPosition;
+      }
 
       int pageTail = areaPosition;
       bool hasCompressedPage = TryReadCompressedWorksheetPage(data, areaPosition, areaEnd, out var parent, out var compressed);
@@ -537,6 +645,16 @@ namespace Altaxo.Serialization.Origin.Opju
         }
       }
 
+      // A proven 4C counted page block owns this region and takes priority over trailer recognition.
+      for (int candidate = start; candidate + 79 <= end; ++candidate)
+      {
+        if (TryReadRepeatedPageDataBlock(data, candidate, end, out var countedPageBlock))
+        {
+          _records.Add(countedPageBlock);
+          return (countedPageBlock.Offset, countedPageBlock.NextOffset);
+        }
+      }
+
       // Every page section is closed by a separator directly in front of the first column designation of the sheet.
       // Two separator shapes are observed: the variable length page trailer, whose last byte is 0x50, closed by
       // thirteen zero bytes and a single 0A, and - for a section that holds no page trailer - a run of eight zero
@@ -547,10 +665,18 @@ namespace Altaxo.Serialization.Origin.Opju
       {
         // Behind a compressed worksheet page the bytes in front of the separator are a run of ordinary TLV records.
         // The run ends where its framing breaks, and everything from there up to and including the 0x50 is the page
-        // trailer. The bytes in front of the run stay uninterpreted, because they are framed by parent records.
+        // trailer. The bytes in front of the run are framed by parent records and a trailing TLV run; they are read
+        // as records so they are not left uninterpreted.
         if (afterCompressedPage && pageTrailerLength == 1 &&
-            TryReadPageEndTLVRecords(data, start, pageEndOffset, out var pageEndRecords) && pageEndRecords.Count > 0)
+            TryReadPageEndTLVRecords(data, start, pageEndOffset, out var pageEndRecords, out int runStart) && pageEndRecords.Count > 0)
         {
+          // The parent-framed records in front of the run are read first, so the whole page section is framed.
+          if (runStart > start && TryReadWorksheetPageEndLeadingRecords(data, start, runStart, out var leadingRecords))
+          {
+            foreach (var record in leadingRecords)
+              _records.Add(record);
+          }
+
           foreach (var record in pageEndRecords)
             _records.Add(record);
 
@@ -620,6 +746,7 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <param name="start">The offset directly behind the compressed worksheet page.</param>
     /// <param name="pageEndOffset">The offset of the 0x50 that closes the page trailer.</param>
     /// <param name="records">Receives the framed records of the run, in file order.</param>
+    /// <param name="runStart">Receives the offset where the accepted run starts, or <paramref name="start"/> when no run was found.</param>
     /// <returns><see langword="true"/> when a run was found that leaves a plausible page trailer behind.</returns>
     /// <remarks>
     /// The run is anchored by the <c>92 00 80 12</c> pair that also introduces the trailer of a worksheet page
@@ -628,7 +755,7 @@ namespace Altaxo.Serialization.Origin.Opju
     /// leaves a long remainder is rejected, because it means that the anchor pair was matched within other content
     /// rather than at the beginning of the run; the search then continues at the next occurrence of the pair.
     /// </remarks>
-    static bool TryReadPageEndTLVRecords(byte[] data, int start, int pageEndOffset, out List<TLVRecord> records)
+    static bool TryReadPageEndTLVRecords(byte[] data, int start, int pageEndOffset, out List<TLVRecord> records, out int runStart)
     {
       for (int offset = start; offset + PageEndTLVRunAnchor.Length <= pageEndOffset; ++offset)
       {
@@ -647,12 +774,53 @@ namespace Altaxo.Serialization.Origin.Opju
         if (pageEndOffset - position + 1 <= MaxPageEndTLVTrailerLength)
         {
           records = run;
+          runStart = offset;
           return true;
         }
       }
 
       records = [];
+      runStart = start;
       return false;
+    }
+
+    /// <summary>Reads the parent-framed records that lead up to the page end TLV run of a compressed page section.</summary>
+    /// <param name="data">The complete project bytes.</param>
+    /// <param name="start">The offset directly behind the compressed worksheet page.</param>
+    /// <param name="end">The offset where the page end TLV run starts.</param>
+    /// <param name="records">Receives the framed records, in file order.</param>
+    /// <returns><see langword="true"/> when the whole span was framed by records.</returns>
+    /// <remarks>
+    /// The bytes in front of the page end TLV run are framed by candidate parent records and a trailing TLV run that is
+    /// closed by zero bytes and the 0A separator. The same framing is used by the unknown region filler, see
+    /// <see cref="FillUpUnknownRegion"/>; here the records are read by the regular parser so they are not left
+    /// uninterpreted. A span that is not completely framed stays uninterpreted.
+    /// </remarks>
+    static bool TryReadWorksheetPageEndLeadingRecords(byte[] data, int start, int end, out List<IRecord> records)
+    {
+      records = [];
+      int position = start;
+      ParentRecord? precedingParent = null;
+      while (position < end)
+      {
+        if (TryReadCandidateParent(data, position, end, out var parent))
+        {
+          records.Add(parent);
+          position = parent.NextOffset;
+          precedingParent = parent;
+        }
+        else if (precedingParent != null && precedingParent.NextOffset == position &&
+                 TryReadParentTrailingTLVRun(data, position, end, out var trailingRun, out int trailingEnd))
+        {
+          records.AddRange(trailingRun);
+          position = trailingEnd;
+        }
+        else
+        {
+          return false;
+        }
+      }
+      return true;
     }
 
     static ParentRecord ReadWorksheetPageContinuation(byte[] data, int start, ReadOnlyMemory<byte> content, int end, int marker)
@@ -1352,7 +1520,125 @@ namespace Altaxo.Serialization.Origin.Opju
       var longName = parts[0].Trim('\0', '\r', '\n');
       var unit = parts.Length > 1 ? parts[1].Trim('\0', '\r', '\n') : string.Empty;
       var comment = parts.Length > 2 ? parts[2].Trim('\0', '\r', '\n') : string.Empty;
+
+      // TEMPORARY: Resolve Origin object-pointer reference tokens like "?$OP:A=<index>" against the __LONGNAME string table.
+      // The parser does not yet decode the __LONGNAME table or resolve these references properly.
+      if (longName.StartsWith("?$OP:", StringComparison.Ordinal) &&
+          TryResolveObjectPointerReference(data, offset, longName, out var resolvedLongName))
+        longName = resolvedLongName;
+
       return (end, longName, unit, comment);
+    }
+
+    /// <summary>TEMPORARY: Resolves an Origin object-pointer reference token like "?$OP:A=&lt;index&gt;" against the __LONGNAME string table.</summary>
+    /// <remarks>
+    /// This is a temporary implementation that searches backward in the raw data for the __LONGNAME TLV marker
+    /// and extracts the string at the given index. It does not fully parse the __LONGNAME table structure and
+    /// only handles the "?$OP:A=&lt;index&gt;" reference form. Other reference types (?$OP:P, ?$OP:R, ?$OP:G) are not resolved.
+    /// </remarks>
+    static bool TryResolveObjectPointerReference(byte[] data, int searchStart, string reference, out string resolved)
+    {
+      resolved = null;
+      const string prefix = "?$OP:A=";
+      if (!reference.StartsWith(prefix, StringComparison.Ordinal))
+        return false;
+      if (!int.TryParse(reference[prefix.Length..], out int index) || index < 0)
+        return false;
+
+      ReadOnlySpan<byte> marker = [0x91, 0x0A, 0x5F, 0x5F, 0x4C, 0x4F, 0x4E, 0x47, 0x4E, 0x41, 0x4D, 0x45];
+      int markerPos = -1;
+      for (int i = Math.Min(searchStart - marker.Length, data.Length - marker.Length); i >= 0; --i)
+      {
+        if (data.AsSpan(i, marker.Length).SequenceEqual(marker))
+        {
+          markerPos = i;
+          break;
+        }
+      }
+      if (markerPos < 0)
+        return false;
+
+      int regionStart = markerPos + marker.Length;
+      int regionLimit = Math.Min(data.Length, regionStart + 4096);
+      int textStart = -1;
+      int textEnd = regionStart;
+      for (int i = regionStart; i < regionLimit - 8; ++i)
+      {
+        int printableLength = 0;
+        while (i + printableLength < regionLimit && data[i + printableLength] >= 0x20 && data[i + printableLength] < 0x7f)
+          ++printableLength;
+        if (printableLength >= 8)
+        {
+          textStart = i;
+          break;
+        }
+        i += printableLength;
+      }
+      if (textStart < 0)
+        return false;
+
+      for (int i = textStart; i < regionLimit; ++i)
+      {
+        if (data[i] == 0x00 || data[i] == 0x0A)
+        {
+          textEnd = i;
+          break;
+        }
+      }
+      if (textEnd <= textStart)
+        textEnd = regionLimit;
+
+      var textBytes = data.AsSpan(textStart, textEnd - textStart);
+      int firstQuote = textBytes.IndexOf((byte)0x22);
+      if (firstQuote >= 0)
+      {
+        int secondQuote = textBytes[(firstQuote + 1)..].IndexOf((byte)0x22);
+        if (secondQuote >= 0)
+        {
+          secondQuote += firstQuote + 1;
+          if (index == 0)
+          {
+            resolved = Encoding.UTF8.GetString(textBytes[..firstQuote]).Trim('\0', '\r', '\n');
+            return resolved.Length > 0;
+          }
+          if (index == 1)
+          {
+            resolved = Encoding.UTF8.GetString(textBytes[(firstQuote + 1)..secondQuote]).Trim('\0', '\r', '\n');
+            return resolved.Length > 0;
+          }
+        }
+      }
+
+      var strings = new List<string>();
+      int segmentStart = 0;
+      for (int i = 0; i <= textBytes.Length; ++i)
+      {
+        if (i == textBytes.Length || textBytes[i] == 0x22)
+        {
+          var segment = Encoding.UTF8.GetString(textBytes[segmentStart..i]).Trim('\0', '\r', '\n');
+          if (segment.Length > 0)
+            strings.Add(segment);
+          segmentStart = i + 1;
+        }
+      }
+
+      if (index < strings.Count)
+      {
+        resolved = strings[index];
+        return true;
+      }
+
+      // A table with no quote separators may encode the referenced short name as the final word.
+      if (index > 0 && strings.Count == 1)
+      {
+        int lastSeparator = strings[0].LastIndexOf(' ');
+        if (lastSeparator >= 0 && lastSeparator + 1 < strings[0].Length)
+        {
+          resolved = strings[0][(lastSeparator + 1)..];
+          return true;
+        }
+      }
+      return false;
     }
 
     /// <summary>Decodes the text of a long name field, expanding Origin's character repetition escapes.</summary>
@@ -1722,6 +2008,13 @@ namespace Altaxo.Serialization.Origin.Opju
             graph.Comment = comment;
             break;
           }
+        case WindowKind.Layout:
+          {
+            var layout = Layouts.First(item => ReferenceEquals(item.DescriptionRecord, window));
+            layout.LongName = longName;
+            layout.Comment = comment;
+            break;
+          }
       }
     }
 
@@ -1880,12 +2173,23 @@ namespace Altaxo.Serialization.Origin.Opju
         }
       }
 
-      // The lone line feed that ends the head belongs to the head: it closes the comment of the window.
-      var head = contentStart < note.Text.Length ? note.Text[..(contentStart - 1)] : note.Text;
-      var separator = head.IndexOf("\r\n", StringComparison.Ordinal);
-      model.LongName = separator < 0 ? head : head[..separator];
-      model.Comment = separator < 0 ? string.Empty : head[(separator + 2)..];
-      model.Text = note.Text[contentStart..];
+      if (contentStart < note.Text.Length)
+      {
+        // The lone line feed that ends the head belongs to the head: it closes the comment of the window.
+        var head = note.Text[..(contentStart - 1)];
+        var separator = head.IndexOf("\r\n", StringComparison.Ordinal);
+        model.LongName = separator < 0 ? head : head[..separator];
+        model.Comment = separator < 0 ? string.Empty : head[(separator + 2)..];
+        model.Text = note.Text[contentStart..];
+      }
+      else
+      {
+        // Some notes store only their text and do not have a long-name/comment head. There is no head when the text
+        // contains no lone line feed; CRLF-separated paragraphs are note content, not metadata.
+        model.LongName = string.Empty;
+        model.Comment = string.Empty;
+        model.Text = note.Text;
+      }
 
       if (note.Payload.Length >= 41)
       {
@@ -2137,6 +2441,10 @@ namespace Altaxo.Serialization.Origin.Opju
           return _matricesByName.TryGetValue(window.Name, out var matrix) ? matrix : null;
         case WindowKind.Graph:
           return _graphsByName.TryGetValue(window.Name, out var graph) ? graph : null;
+        case WindowKind.Layout:
+          return Layouts.FirstOrDefault(item => ReferenceEquals(item.DescriptionRecord, window));
+        case WindowKind.Image:
+          return Images.FirstOrDefault(item => ReferenceEquals(item.DescriptionRecord, window));
         default:
           return null;
       }

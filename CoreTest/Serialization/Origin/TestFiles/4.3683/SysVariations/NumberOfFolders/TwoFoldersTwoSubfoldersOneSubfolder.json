@@ -1,0 +1,19 @@
+{
+  "project": "TwoFoldersTwoSubfoldersOneSubfolder.opju",
+  "folders": [
+    "/TwoFoldersTwoSubfoldersOneSubfolder/",
+    "/TwoFoldersTwoSubfoldersOneSubfolder/\u00DCberlingen/",
+    "/TwoFoldersTwoSubfoldersOneSubfolder/M\u00FCnchen/",
+    "/TwoFoldersTwoSubfoldersOneSubfolder/\u00DCberlingen 2/",
+    "/TwoFoldersTwoSubfoldersOneSubfolder/M\u00FCnchen 2/",
+    "/TwoFoldersTwoSubfoldersOneSubfolder/M\u00FCnchen 2/\u00C4sund/",
+    "/TwoFoldersTwoSubfoldersOneSubfolder/M\u00FCnchen 2/M\u00FCnchen/",
+    "/TwoFoldersTwoSubfoldersOneSubfolder/M\u00FCnchen 2/M\u00FCnchen/\u00C4sund/",
+    "/TwoFoldersTwoSubfoldersOneSubfolder/M\u00FCnchen 2/M\u00FCnchen/\u00C4sund/\u00D6hren/",
+    "/TwoFoldersTwoSubfoldersOneSubfolder/M\u00FCnchen 2/\u00DCberlingen/",
+    "/TwoFoldersTwoSubfoldersOneSubfolder/M\u00FCnchen 2/\u00DCberlingen/\u00D6\u00DFburg/",
+    "/TwoFoldersTwoSubfoldersOneSubfolder/\u00DCberlingen 3/"
+  ],
+  "windows": [],
+  "looseDatasets": []
+}

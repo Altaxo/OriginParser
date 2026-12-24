@@ -10,6 +10,10 @@ recognizes them.
 
 The additional, untracked 4.3683 projects expose forms not represented by the systematic fixture corpus:
 
+- In `OneEmptyWorksheet_OneFunction.opju`, `AF` is a single-byte TLV tag. At `0x2BF0`, `0x2E36`, `0x306E` and
+  `0x32A9`, the sequence `AF 02 80 3F` is one record with tag `AF`, length `02` and payload `80 3F`, followed by
+  ordinary TLV records. It is not an unknown `AF 02` region followed by a parent beginning at `80 3F`. The parser
+  recognizes `AF` in the general `0x80`–`0xAF` tag range.
 - A text/numeric dataset width can be `85 03 0A 00 10` or `85 03 0A 00 30`. These forms are not
   unsigned integer widths; the meaning of the final byte is unresolved. The dataset name then uses
   the same three-byte-width tag convention as in the original corpus.
@@ -46,10 +50,20 @@ The additional, untracked 4.3683 projects expose forms not represented by the sy
   107-byte body and closing `0A` at `0x303`. In 365 additional projects, `A6 00 0A 00` occurred 3283
   times, while `A6 00 A0 00` did not occur. Those raw occurrence counts include arbitrary binary data.
   The repeated prefix alone does not establish whether it is a four-byte marker or an empty TLV followed
-  by a separator. The parser retains the four bytes together as `GraphPropertyBlockPrefixRecord` and
+  by a separator.  The parser retains the four bytes together as `GraphPropertyBlockPrefixRecord` and
   frames the following `VariableLengthPrefixedRecord` only after a candidate parent with the observed
-  `03 00 00 1F` subheader and a complete block beginning `01`. The internal property headers, the purpose
-  of the prefix, and general framing rules for graph areas remain unresolved.
+  `03 00 00 1F` subheader and a complete block beginning `01`. The internal property headers and the
+  purpose of the prefix remain unresolved; the framing of the graph area tail around the block is
+  described in the next entry.
+- The tail of a graph window area is read in the regular pass. Behind the area's length-delimited
+  blocks stands a candidate parent with the `03 00 00 1F` subheader (the graph-area parent), the
+  `A6 00 0A 00` graph property block prefix and its counted body, then an unknown region, a
+  page-section TLV run introduced by `A9 00`, and the descriptors of the graph's axes. Each axis is a
+  parent record whose children hold the two-character axis label in a `80 02` TLV (`YR`, `XT`, `YL` in
+  `E65A25A5...`) plus `A6 01` and `94 01 FF`; behind it stand `92 00`, a second parent record with the
+  axis properties (subheader `05 00 00 84 03 16`), a `85` TLV and the `0A 00 00 00` separator.
+  `ReadGraphAreaTail` frames this tail with the same heuristics that fill the gaps between the records,
+  so its records are no longer marked as filled.
 - A worksheet column designation can begin with `82 01 04` before the `81 02 03 41` name record;
   its four-row count and role/name agree with the corresponding dataset. The empty metadata marker
   can also be `82 01 08` rather than `84 01 08`.
@@ -183,6 +197,12 @@ are 5254, 5253 and 5592 bytes respectively. The normal worksheet page area follo
 block's contents and individual sparkline settings are not decoded. The parser bounds and retains the
 complete block as a `VariableLengthPrefixedRecord` for every worksheet sheet and rejects invalid length or
 terminator. The additional project's `8C ...` prefix instead introduces the `_SEPD` object described above.
+
+The theme payload can itself contain a named window description. In the A variant, the description named
+`sparkline` begins at `0xAC5` with `80 87 01 0B 00 00`, inside the theme spanning `0x419` to `0x18A2`
+(exclusive). It is not another top-level window. Window-area records must be followed by their declared
+lengths before looking for another window in the unresolved tail; matching a window header inside these
+counted blocks incorrectly truncates the enclosing worksheet area.
 
 ---
 
@@ -333,6 +353,40 @@ unexposed by the current column model.
 
 ---
 
+## Object-pointer reference tokens in the column long name
+
+**Where:** the text of a worksheet column's long name field can hold an Origin object-pointer
+reference token instead of literal text. In `4.3683\0F3361F5C4...opju`, column 13 (short name `M`)
+of sheet 2 stores the long name `?$OP:A=1` rather than the resolved text `rms radius, peak number 1`.
+The same file also carries other reference forms: `?$OP:P=1X1`, `?$OP:R=1X1` and `?$OP:G=1`.
+
+**The `__LONGNAME` string table:** the resolved text lives in a string table introduced by a PARENT
+record whose third child is the TLV marker `91 0A 5F 5F 4C 4F 4E 47 4E 41 4D 45` (`91` tag, `0A`
+length, the ASCII name `__LONGNAME`). In the fixture the marker sits at `0x105C5` inside a PARENT at
+`0x105B0` (`80 23`, subheader `03 00 00 06`, children `9D`, `81`, `91 "__LONGNAME"`, `9E`). Behind
+the marker a TLV `9E 01 28` record is followed by an unknown region that holds the strings:
+
+```
+AA 00 00 3F 00 00 00 0A                       <8-byte header, framing not fully confirmed>
+"Lineare Anpassung of A26-0245_RgM B" 22      <string 0, terminated by 0x22 ('"')>
+"rms radius, peak number 1" 22                <string 1, terminated by 0x22 ('"')>
+00 0A 00 00 00 00 0A                          <terminator>
+```
+
+The reference `?$OP:A=<index>` selects the 0-based index into these `"`-separated strings, so
+`?$OP:A=1` resolves to `rms radius, peak number 1`. The XML description mirrors the pairing as
+`Label="?$OP:A=1" EscTransl="rms radius, peak number 1"`. The exact header length and the meaning of
+the `9E` record are not yet proven.
+
+**Parser:** `ReadColumnLongName` now carries a **temporary** resolution. When the decoded long name
+starts with `?$OP:`, the helper `TryResolveObjectPointerReference` searches backward in the raw data
+for the nearest `__LONGNAME` marker, skips the `9E` TLV and the 8-byte header, splits the region at
+each `"` byte and returns the string at the requested index. Only the `?$OP:A=<index>` form is
+resolved; the other reference types are left as raw tokens. This is a stopgap that does not decode the
+`__LONGNAME` PARENT into the object model and should be replaced once the table framing is confirmed.
+
+---
+
 ## Column width
 
 The display width is stored in a `0x8D` record inside the column designation, immediately before
@@ -385,7 +439,7 @@ the documented calendar dates rather than copying rounded decimal day counts.
 ## A TLV tag is a context-dependent record-variant code, not a property or a content type
 
 **Where:** the child `TLV` records inside parent records (dataset descriptions, sheet descriptions and window
-descriptions) and the top-level `TLV` records of the file. Tags generally occupy the `0x80`–`0xA9` range (42
+descriptions) and the top-level `TLV` records of the file. Tags generally occupy the `0x80`–`0xAF` range (48
 codes), with a few two-byte-tag forms (`0xC0`–`0xC3`) and note/results-log tags (`0x93`, `0x96`, `0xB5`) that
 fall outside it.
 
@@ -501,10 +555,35 @@ the indexed preview images to delimit each following window area. Child records 
 `WindowRecord.Children`, not as top-level entries of `Records`. Tests verify the observed name fields,
 children, closing tails and associations with preview images.
 
-**Window types:** `ReadWindowKind` determines worksheet, matrix or graph from application markers in
-the nested children. Notes use the separate note-section grammar and are not `WindowRecord`s.
-`ParseWindowRecordToDOM` creates or refines the corresponding book, matrix or graph; the project tree
-associates modeled windows and notes with folder paths.
+**Window types:** `ReadWindowKind` determines worksheets and matrices from application markers and graphs
+from template markers. In `OneEmptyWorksheet_OneLayout.opju`, `Layout1` starts at `0x22AB` and its
+`81 06 LAYOUT` child identifies a layout; the preview table indexes its PNG at `0x2B11`. Its first
+text block is empty and the next contains its long name and comment. Notes use the separate note-section
+grammar and are not `WindowRecord`s. The project tree associates modeled windows and notes with folders.
+
+The `Function1` window in `OneEmptyWorksheet_OneFunction.opju` is a graph, not the loose dataset `F1`.
+The dataset descriptor includes `B1 60 03` and width `0B`; its value block at `0x12B` has one item,
+the eleven bytes `2+7*sin(x)\0`. The observed width bounds the formula, which remains in the raw record
+list rather than being assigned to a worksheet. Further function encodings and widths are not established.
+
+In `OneEmptyWorksheet_OneFigure.opju`, the `Fig10` window description starts at `0x22AB`, after the
+worksheet preview. Its `8E` text field at `0x2312` holds the long name and comment; a following counted
+`SYSTEM` block repeats the original filename and path. Its `__OMEDIA` object is described by the parent
+at `0x248E`. The `81` page at `0x24E3` contains the varint decoded length `0x856B`, varint compressed
+length `0x83B3`, and an LZ4 block ending at `0xA89D`. Within the decoded media object, nested little-endian
+lengths at `0x84` and `0x90` bound a PNG at decoded offset `0xC8` through `0x8535`. Its IHDR gives
+685 × 460 pixels, and its IDAT stream decompresses to 1,260,860 scanline bytes. Origin re-encodes this PNG;
+it is not byte-identical to the source file despite having the same dimensions. The compressed page is
+followed by separators, two groups of length-framed records, and six terminal records. The image table indexes
+only the worksheet preview, not the image window. `Image.GetImageStream()` exposes the decoded image separately
+from the optional preview. In this fixture the terminal records are six `80 08` TLVs whose payloads contain seven
+`BF` bytes and end in `B6`. In `OneEmptyWorksheet_OneFigure_OneGraph.opju`, the corresponding records at
+`0xAAE5` through `0xAB3F` are six `80 0D` TLVs whose payloads are `01 11 82 01 01`, seven `BF` bytes and `AF`.
+The parser accepts both exact forms as plain TLVs, using their declared lengths rather than the parent-record
+length rule. In the combined fixture, two seven-byte `00 00 00 00 00 0A 00` separator runs at `0xAB3F` and
+`0xAB46` stand between `Fig10` and `Graph1`; the window-section terminator follows the graph preview at `0xC5D9`.
+The image table contains previews for the worksheet and graph, but not for `Fig10`. The media-header shape has
+only been verified for the figure-only fixture.
 
 ---
 
@@ -650,6 +729,12 @@ bytes and the terminating NUL. The text holds the long name, the comment and the
 line.`. Long name and comment are separated by `\r\n` as in every other window type; the content starts
 behind a line feed that is *not* preceded by a carriage return. The name record tag is `0x93` in three
 fixtures and `0x96` in `OneEmptyWorksheet_OneMatrixOneWorksheetOneNote.opju`.
+
+**Metadata vs. note text:** the text of a notes entry contains a head only when it has a lone line feed between the
+comment and the note content. That lone line feed is not a carriage-return/line-feed pair. The long name and comment in
+front of it are separated by `\r\n`. Notes whose text consists only of content - for example text with CRLF paragraph
+breaks and no lone line feed - have no metadata head; their long name and comment are empty and all text is retained
+as the note content. This is a content-format distinction, not a distinction based on the note name or text wording.
 
 **Parser:** `ReadNoteOrFolderSection` identifies note entries by the leading `0x01` payload byte and stops at the
 results-log description, whose payload begins with `0x9D`. `ReadNoteEntry` uses the declared description length to locate
@@ -1199,6 +1284,18 @@ fixture corpus.
 
 ## The note and folder section holds the notes, the results log entry and the project tree
 
+**Chunked 7F TLV payload:** a TLV with tag and initial length byte `Tag 7F` can continue its payload without a tag
+repeat. At `0x3112` in `OneEmptyWorksheet_OneLayout.opju`, `8F 7F` is followed by a 127-byte chunk, then continuation
+length bytes `7F`, `7F`, and final length `56`, producing four payload chunks of 127, 127, 127 and 86 bytes. The
+`ChunkedTLVRecord` exposes the concatenated payload, its chunk lengths and a `NextOffset` that includes the continuation
+length bytes. It ends at `0x32EA`, where the next ordinary TLV begins.
+
+**Exact `01 11` parent closing byte:** unnamed parent shapes with subheader `01 11` and declared length `N` are exact
+when byte `payloadOffset + N - 1` is `A2`. The `A2` byte is the closing child of the parent, not a separate unknown region.
+`ParentRecord.ReadParts` and `TryReadCandidateParent` both apply this rule, so the same graph/axis description parses
+symmetrically in direct and fill framing (for example `A8D9` in `OneEmptyWorksheet_OneFigure` and `2EDA` in
+`OneEmptyWorksheet_OneGraph`).
+
 **Where:** at the first byte behind the window section. `ParseIntoRecords` calls `ReadNoteOrFolderSection` at the offset
 behind the last record of the window section, so the section is entered without searching for it.
 
@@ -1216,7 +1313,14 @@ TreeBlock     := <u32 length> 0A 80 06 04 DE 36 10 03 89 <content>
 ```
 
 All 247 projects of the corpus walk that grammar exactly, and every one of them holds exactly one results log entry and
-exactly one project tree. Only the four projects
+exactly one project tree.
+
+**File trailer header:** immediately behind the project tree, or behind the preview-image table when one is present, the
+file holds a short header whose trailing bytes are `01 08`. It is a `FileTrailerHeaderRecord` with either 3 bytes (for
+example `6A 01 08`) or 4 bytes (for example `D4 0D 01 08`). This header is distinct from the unknown-region gap and is
+followed by the remaining trailer TLV records.
+
+Only the four projects
 `SysVariations/NumberOfWindows/{OneNote,TwoNotes,OneEmptyWorksheet_OneNote,OneEmptyWorksheet_OneMatrixOneWorksheetOneNote}.opju`
 hold notes entries - five notes in total.
 
@@ -1446,7 +1550,7 @@ hold no compressed page: the 19 of the `4.3380` projects and the first worksheet
 A page section that holds a compressed worksheet page is not closed by that sequence. There the six leading bytes
 `FF AB 11 02 F7 01` are the last bytes of the payload of the `81` record that stands in front of the trailer, and the
 records behind the compressed page are ordinary TLV records: the run begins with the pair `92 00` and `80 12 <18 bytes>`,
-and it ends at the first byte that is no tag of the `0x80` to `0xA9` range or whose length byte would reach into the
+and it ends at the first byte that is no tag of the `0x80` to `0xAF` range or whose length byte would reach into the
 separator. The trailer is the remaining 23 byte sequence
 
 ```text
@@ -1454,8 +1558,11 @@ separator. The trailer is the remaining 23 byte sequence
 ```
 
 Of the 288 page sections that hold a compressed page and a trailer, 287 end with that trailer and one
-(`RepresentationOfNaN.opju`) with one byte more. The bytes between the compressed page and the `92 00` pair are framed by
-parent records and are partly unexplained.
+(`RepresentationOfNaN.opju`) with one byte more. The bytes between the compressed page and the `92 00 80 12` anchor are
+framed by parent records and a trailing TLV run. In `E65A25A5...opju` they are a parent record whose `91` child holds the
+string `SCT`, a trailing TLV run (`92 00`, `80 04`, four zero bytes and the `0A` separator), and a second parent record
+whose `8F` child holds the string `__WIPR`; the regular parser reads these leading records instead of leaving them
+uninterpreted.
 
 The designations of the columns start behind the separator and follow one another without any gap, so the number of
 columns the sheet description announces (see the section "Sheet name marker of a sheet without columns" for that count)
@@ -1496,7 +1603,9 @@ token, while the outer length still frames the complete text and its NUL termina
 **Parser:** `ReadColumnDesignations` locates the page section trailer, verifies the thirteen zero bytes and the `0A`, and
 reads exactly the announced number of designations. Behind a compressed page, `TryReadPageEndTLVRecords` walks the TLV run
 that starts at the first `92 00 80 12` pair leaving at most 64 bytes up to the known end of the page section, emits every
-framed record and takes the bytes from the first byte that breaks the framing as the trailer. `ReadColumnDesignation`
+framed record and takes the bytes from the first byte that breaks the framing as the trailer. The parent-framed records in
+front of that run are read by `TryReadWorksheetPageEndLeadingRecords`, which reuses the unknown region filler's candidate
+parent and trailing TLV run framing and leaves the span uninterpreted when it is not completely framed. `ReadColumnDesignation`
 rejects a designation that does not start with `80`, that has a byte count below 9, that holds neither header form, that
 has a flag other than the five above, or whose child records reach behind the content. `ReadColumnLongName` uses the
 outer length to bound the complete field, accepts the observed `C1 59 07` date-format token in addition to ordinary
@@ -1587,9 +1696,14 @@ the corpus it accepts. The continuation branch is exercised by the four variatio
 and four sheets and therefore six continuations. The distance from the terminator to the preview image is 66 or 67 bytes
 in every project of the corpus.
 
-**Sheets without columns are the exception.** A sheet whose description announces no column is not followed by the five
-separator runs but by the undecoded structure `09 5F 53 45 50 44`, the ASCII text `_SEPD`, so the run of sheets is not
-continued there.
+**Sheets without columns are the exception.** A sheet whose description announces no column is followed by the
+length-prefixed `_SEPD` object. In 4.3683 it is then followed directly by the page parent: in
+`OneEmptyWorksheet_OneGraph.opju` the parent at `0x32B` has subheader `03 00 00 23` and `_LGS2`, followed at `0x358`
+by the length-delimited compressed worksheet page. The base-128 uncompressed length `94 0A` is `0x514`, the compressed
+length `F9 06` is `0x379`, and three zero padding bytes lead to the next parent at `0x6EF`. The parser walks this page,
+then its page-ending parent/TLV/trailer/separator records. The final preview-description bytes remain an opaque bounded
+region before the PNG image at `0x88E`, but they are emitted in the regular pass rather than left as a fill-stage gap.
+The run of sheets is not continued after a sheet without columns.
 
 **Parser:** `SkipSheetSeparatorRuns` verifies the five runs and returns the offset of the next sheet description, or -1
 when the sheet is closed by the terminator; `ReadWindowArea` loops over the sheets of a worksheet until it gets -1. It
@@ -1782,6 +1896,13 @@ Behind the settings record stands the page section data. An `81` field can be fo
 the separator and the records behind it; the walk stops in front of such a record and the page section data stays
 unrecognized. At least the graph block described below uses two lengths and raw LZ4 data, not an ordinary TLV.
 
+One additional fixed prefix precedes a worksheet-page parent in 305 of the 4.3683 files: in
+`OneEmptyWorksheet_OneGraph.opju` it begins at `0x772`. It is 26 bytes: the fixed 18-byte sequence
+`81 8E 02 13 17 00 01 00 5F FF FF FF FF 00 01 00 E5 50`, followed by eight zero bytes. The following parent starts
+at `0x78C` and has tag `80`, declared length `39`, subheader length `0A`, and proven content end `0x7C6`. The prefix
+and parent are emitted from their declared boundaries; the first 26 bytes are retained as a
+`WorksheetPagePrefixRecord`, while the parent itself retains its subheader and child/unknown regions.
+
 **Corpus:** all 376 groups that the dumps left as a single unknown region are now framed, 420 of them introduced by
 `92 00` and 38 by `A9 00`; the framing added 870 TLV records, 332 separators and 3 zero byte fillers. A zero length
 record with another tag is not an anchor - the `88 00` inside the `__WIOTN` continuation of `Matrix71x29.opju` is
@@ -1840,6 +1961,110 @@ projects, a raw search found `C0 51 01 01 81 03` 898 times: the immediately prec
 verified parent boundaries; their changing leading byte is compatible with either interpretation and does
 not prove that `9E` is a separate record or that three-byte tags exist. The current candidate-parent scanner
 leaves this prefix and the subsequent child run in an unknown region; no new parsing rule is inferred here.
+
+**TODO:** Do not add a parser rule for this prefix yet. Preserve it as unresolved until analysis proves whether
+`9E` is a separate prefix byte, whether `C0 51` is a two-byte tag, and whether the interpretation is stable
+in graph and non-graph parents. The exact sequence has been seen in both tracked graph dumps:
+`NumberOfWindows/OneGraph.dump` at `0x741` and
+`NumberOfWindows/OneEmptyWorksheet_OneGraph.dump` at `0x28FA`.
+
+## Exact-length parent variants
+
+The length field of an unnamed parent normally counts one byte more than its content. Corpus evidence also exposes
+specific exceptions. Window descriptions count content exactly; their closing `8B|9B 04 FF 7F 00 00` record is the
+recognition proof. Three additional graph patterns are now bounded narrowly:
+
+- Parents with subheader `01 11` are exact-length in the graph/axis region. In
+  `OneEmptyWorksheet_OneGraph.dump`, for example, parent `0x2C0F` declares `0x39` and extends through `0x2C49`,
+  consuming the closing `A2` byte. The next parent starts at `0x2C4A`. This repeated `A2` terminator occurs for all
+  14 `01 11` parents in that dump.
+- The graph-settings parent shape with subheader `07 03 ...` and tag `80 11` is exact-length. It has a complete
+  eight-byte subheader followed by the TLV children; exact framing makes the block end before the following length,
+  as described in the graph-settings section above.
+- No-subheader parents with a first child tag `85` are not generally assumed exact. Ambiguous no-subheader parents,
+  including `0x2885`, retain the ordinary unnamed-parent convention unless a separate shape proves otherwise. The region
+  around `0x29F1` is ordinary TLVs after the graph-tail C0 FF loads, not a proven parent.
+- A no-subheader parent is also exact when its exact end begins a complete variable-length-prefixed block followed
+  by the known three-byte zero breaker. In `OneEmptyWorksheet_OneGraph.dump`, parent `0x281C` declares `0x1E` and
+  ends exactly at `0x283C`, leaving `B1` inside the parent. At `0x283C` the block `0B 5C 6C 28 31 29 20 25 28 31 29 00 0A`
+  is framed as a variable-length record, followed by `00 00 00` at `0x2849` and parent `0x284C`. This is a separate
+  exact-length proof; it does not justify changing all no-subheader or `81`-starting parents.
+
+These exceptions are intentionally shape-restricted. The parser does not change all `80` parent records to exact
+length: ordinary unnamed parents, three-byte-subheader parents, and ambiguous `87`-prefixed parents keep the usual
+one-byte-more convention.
+
+**Worksheet page graph-settings parent at `0x7C8`:** the `80 12` parent with subheader `07 03 B8 08 DA 0A 80 02`
+holds one complete child `8C 08 B8 08 00 00 DA 0A 00 00` and ends at `0x7DC`. The `81` at `0x7DC` is the first byte
+after this exact parent; `80 05 3E 14 00 01 00` follows at `0x7DD`. The repeated block beginning `4C 03 00 01 00 01 00 48`
+at `0x7E4` is now framed as a variable-length-prefixed record: `0x4C` announces 76 payload bytes, the payload runs
+from `0x7E5` through `0x831`, and the closing `0A` is at `0x832`; the next offset is `0x833`. The page trailer starts
+there and remains separate from the counted block.
+
+**Parent-child implicit-anchor rule:** inside a proven ParentRecord, a single tag is implicit when it is immediately
+followed by a valid C0-C3 two-byte TLV candidate. In `OneEmptyWorksheet_OneGraph.dump`, child `86` at `0x799` is implicit;
+it is followed by `C3 33 03 DB 3F DE`, then `C2 DD 13 ...` in the parent. The rule is restricted to parent children and
+still excludes parent tag `80`; ordinary TLV scans outside parents retain the exact anchor forms only.
+
+**Narrow graph-tail implicit-anchor rule:** a single tag is accepted without a length only when the following bytes prove a
+known two-byte implicit anchor. In `OneEmptyWorksheet_OneGraph.dump`, `85` at `0x29B5` introduces `C0 FF 02 00 41`,
+so `85` is implicit and `C0 FF` is the following two-byte TLV; `8C` at `0x2AC4` introduces `C2 01`, so `8C` is implicit
+and `C2 01` is a two-byte TLV without a length. This is not a general rule for every tag followed by a byte `>=0xC0`:
+high bytes elsewhere are ambiguous payload bytes and remain length-bearing or unknown until a verified anchor proves them.
+
+**Implicit-length tags before following records:** in `OneEmptyWorksheet_OneFunction.opju`, `80` at `0x28D8` precedes the
+`81` graph-settings record, `80` at `0x32CB` precedes the `C1 FF` record, and `A0` at `0x344D` precedes the parent at
+`0x344E`. The following byte is another tag or breaker start, not a length byte. The gap filler therefore emits each of
+these observed `80`/`A0` forms as an `ImplicitLengthTLVRecord` with an empty payload and a next offset one byte later.
+The fallback is restricted to those two tag forms and to a following valid TLV tag or `C1 FF` breaker; other unknown
+regions, including multi-byte-length records, remain unchanged.
+
+**C0 FF load rule:** `C0 FF` is a two-byte TLV tag. When the following byte is below `0x80`, it is the payload
+length of that TLV and the load follows; for example `C0 FF 05 F4 01 FF 00 F7` at `0x2966` has a five-byte payload,
+and `C0 FF 0C ...` at `0x2976` has a twelve-byte payload. When the following byte is `0x80` or higher, `C0 FF` has
+no length byte and that following byte begins the next record; `C0 FF` at `0x298E` is followed by `88 01 02`, for
+example. This rule also removes the false parent at `0x29A3`: `C0 FF 08 00 00 80 3F 00 00 80 3F` at `0x299A`
+consumes eight payload bytes through `0x29A4`, while the TLVs `87 06 ...` begin at `0x29A5`.
+
+**Standalone graph 81 compressed block:** in the graph-tail region, `81` can introduce a compressed settings block.
+The following base-128 integers are the uncompressed and compressed lengths. In `OneGraph` and
+`OneEmptyWorksheet_OneGraph`, `81 A2 04 95 01 60 07` means uncompressed length `546`, compressed length `149`, and
+149 bytes of LZ4 data beginning with `60 07`; the block is followed by three zero bytes. The rule validates the block
+through LZ4 decoding and retains the same `GraphCompressedSettingsRecord` type as the graph-settings framing.
+
+**91 0A variable-block breaker:** where `91 0A` is followed by a valid variable-length prefix and that block is
+closed by `0A`, the pair is framed as a `TwoByteBreakerRecord` and the following bytes as a
+`VariableLengthPrefixedRecord`. It is a context-sensitive rule, not a global interpretation of `91 0A`, because
+`91 0A` also occurs in ordinary length-bearing TLVs.
+
+**91 0A zero-padded breaker before a parent:** in `OneEmptyWorksheet_OneFunction`, `91 0A 00 00` at `0x2C8B` is
+framed as a `TwoByteBreakerRecord`, including the two zero bytes in its payload. The following `80 34` at `0x2C8F`
+is a `ParentRecord` with subheader `03 00 00 07`, six children, and an end at `0x2CC4`. The same shape occurs at
+`0x2ED1`. At `0x3109` the same four-byte breaker is followed by the separate separator `00 00 00 00 00 0A` at
+`0x310D`, and then by the parent `80 A2 01` at `0x3113`, which ends at `0x31B7`. Recognition requires a valid parent
+behind the breaker and any such separator runs, so ordinary `91 0A` TLVs and similar bytes in numeric value data
+remain unchanged. At `0x3191`, the child run of that parent continues with `B3 01 0F`, `84 01 01`, `A6 02 80 3F`,
+`8F 02 FF FF`, two `83 02 F0 3F` records, `8D 08 31 6F 67 48 CC DB B9 3F`, and `81 04 03 00 00 08`, ending at
+`0x31B7`. `B3` is accepted only as a parent-child tag; it is not added to the general TLV tag range.
+
+**BF BF two-byte-tag rule:** `BF BF` is a normal two-byte TLV tag, not automatically a breaker. As with the other
+two-byte TLV tags, a following byte at least `0x80` means that the record has no length byte, while a following byte
+below `0x80` is the payload length and is followed by that many payload bytes.
+
+**Four-byte patterns behind anchors:** In `OneEmptyWorksheet_OneFunction.opju`, `EA 02 01 58` at `0x2B20`,
+`0x2D66` and `0x2F9E` follows a `Separator000ARecord`, while `8C 03 01 58` at `0x31B9` follows an empty `9A`
+TLV. The same `9B 04 01 58` pattern follows a separator at `0x292A` in `OneEmptyWorksheet_OneGraph.opju` and at
+`0x0771` in `OneGraph.opju`. The parser emits a `FourBytePatternRecord` whose payload is exactly those four bytes;
+the following `80 09` is parsed separately. Recognition is restricted to these observed patterns and anchors.
+
+At `0x292A` the bytes are not evidence for a missed parent. The four-byte prefix `9B 04 01 58` is a
+`FourBytePatternRecord`; the following `80 09` starts a nine-byte TLV at `0x292E`, whose payload begins
+`98 03 40 B3 BE`. The `80 05 BE 04 00 00 03` at `0x2939` has a complete boundary. `BF 02 00 51` at
+`0x2940` is a plain TLV with tag `BF`, and `C0 11 05 72 00 01 00 01` at `0x2944` is the established two-byte-tag TLV
+form. Ordinary TLVs continue to `0x2966`, where `C0 FF` starts opaque/byte-counted-style data. No complete candidate
+parent record has been found that starts before `0x292A` and owns this region, so these breakers and two-byte tags remain
+bounded graph-tail records/unknown regions, not assumed children of a parent. Neither `0x29A3` nor `0x29F1` is a parent:
+the former lies inside a C0 FF load and the latter starts a run of ordinary TLVs.
 
 ---
 

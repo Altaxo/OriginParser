@@ -1,0 +1,71 @@
+{
+  "project": "OneBookOneSheetOneColumn_1_2_3_4_FourStrings.opju",
+  "folders": [
+    "/OneBookOneSheetOneColumn_1_2_3_4_FourStrings/",
+    "/OneBookOneSheetOneColumn_1_2_3_4_FourStrings/Me\u00DFfolder/"
+  ],
+  "windows": [
+    {
+      "name": "Book1",
+      "longName": "\u00D6\u00DFberg",
+      "folder": "/OneBookOneSheetOneColumn_1_2_3_4_FourStrings/Me\u00DFfolder/",
+      "created": "04.11.2026 16:15:48",
+      "modified": "10.11.2026 16:31:30",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "\u00C4alesund",
+          "longName": "",
+          "comment": "",
+          "rows": 8,
+          "columnCount": 1,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "",
+              "units": "",
+              "comments": "",
+              "index": 0,
+              "dataset": "Book1_A",
+              "range": "[Book1]\u00C4alesund!Col(A)",
+              "rows": 8,
+              "width": 6.7,
+              "visible": true,
+              "designation": "X",
+              "designationCode": 3,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                1,
+                2,
+                3,
+                4,
+                "M\u00FCller",
+                "Meier",
+                "Schultze",
+                "Lampe"
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

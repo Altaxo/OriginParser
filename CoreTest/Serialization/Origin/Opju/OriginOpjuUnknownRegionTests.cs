@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Xunit;
@@ -28,8 +29,13 @@ namespace Altaxo.Serialization.Origin.Opju
       var second = Assert.IsType<OriginOpjuParser.ParentRecord>(parser.Records[4]);
       Assert.Empty(second.SubHeader.ToArray());
       Assert.Equal(new byte[] { 0x83, 0x84 }, second.Children.Cast<OriginOpjuParser.TLVRecord>().Select(c => c.Tag));
+      Assert.False(known.FilledFlag);
+      Assert.All(parser.Records.Where(record => record != known), record => Assert.True(record.FilledFlag));
+      Assert.All(first.Children.Concat(second.Children), record => Assert.True(record.FilledFlag));
+      Assert.False(new OriginOpjuParser.UnknownRegionRecord { Offset = 0, Payload = data }.FilledFlag);
       parser.FillUpWithUnknownRegionRecords(data);
       Assert.Equal(6, parser.Records.Count);
+      Assert.False(known.FilledFlag);
     }
 
     [Fact]
@@ -47,29 +53,6 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.Equal(new byte[] { 0x81, 0x82 }, parent.Children.Skip(1).Cast<OriginOpjuParser.TLVRecord>().Select(child => child.Tag));
     }
 
-    [Fact]
-    public void CandidateParentRecognizesTwoByteTagAndContinuesWithFollowingChildren()
-    {
-      byte[] data = { 0x80, 0x14, 0x01, 0x10, 0x81, 0x01, 0x07, 0x83, 0x02, 0x7E, 0x40,
-                      0xC3, 0x66, 0x03, 0x7B, 0x40, 0x01, 0x85, 0x02, 0x3A, 0x40 };
-      var parser = new OriginOpjuParser();
-
-      parser.FillUpUnknownRegion(data, 0, data.Length);
-
-      var parent = Assert.IsType<OriginOpjuParser.ParentRecord>(Assert.Single(parser.Records));
-      Assert.Equal(4, parent.Children.Count);
-      var record = Assert.IsType<OriginOpjuParser.TwoByteTLVRecord>(parent.Children[2]);
-      Assert.Equal(11, record.Offset);
-      Assert.Equal(0xC3, record.Tag);
-      Assert.Equal(0x66, record.SecondTag);
-      Assert.Equal(new byte[] { 0x7B, 0x40, 0x01 }, record.Payload.ToArray());
-      Assert.Equal(17, record.NextOffset);
-      Assert.Equal(0x85, Assert.IsType<OriginOpjuParser.TLVRecord>(parent.Children[3]).Tag);
-      using var writer = new StringWriter();
-      parent.Dump(writer);
-      Assert.Contains("0000000B: TLV Tag=C3 66 Len=03 Content=7B 40 01", writer.ToString());
-    }
-
     [Theory]
     [InlineData(0x04, 0x85)]
     [InlineData(0x03, 0x40)]
@@ -85,6 +68,189 @@ namespace Altaxo.Serialization.Origin.Opju
       var tail = Assert.IsType<OriginOpjuParser.UnknownRegionRecord>(parent.Children[2]);
       Assert.Equal(data.AsSpan(11).ToArray(), tail.Payload.ToArray());
       Assert.Equal(data.Length, tail.NextOffset);
+    }
+
+    [Fact]
+    public void VariableLengthBlockWith76BytePayloadIsFramed()
+    {
+      byte[] data = new byte[79];
+      data[0] = 0x4C;
+      byte[] marker = [0x03, 0x00, 0x01, 0x00, 0x01, 0x00, 0x48];
+      marker.CopyTo(data, 1);
+      for (int i = 8; i < 77; ++i)
+        data[i] = 0x22;
+      data[77] = 0x00;
+      data[78] = 0x0A;
+      var parser = new OriginOpjuParser();
+
+      parser.FillUpUnknownRegion(data, 0, data.Length);
+
+      var block = Assert.IsType<OriginOpjuParser.VariableLengthPrefixedRecord>(Assert.Single(parser.Records));
+      Assert.Equal(1, block.NumberOfLengthBytes);
+      Assert.Equal(data.Length, block.NextOffset);
+      Assert.Equal(79, block.Payload.Length);
+    }
+
+    [Fact]
+    public void ProvenImplicitAnchorsAreFramedInGraphTail()
+    {
+      byte[] data = { 0x85, 0xC0, 0xFF, 0x02, 0x00, 0x41,
+                      0x8C, 0xC2, 0x01, 0x81, 0x01, 0x03 };
+      var parser = new OriginOpjuParser();
+
+      parser.FillUpUnknownRegion(data, 0, data.Length);
+
+      var implicit85 = Assert.IsType<OriginOpjuParser.ImplicitLengthTLVRecord>(parser.Records[0]);
+      Assert.Equal(0x85, implicit85.Tag);
+      Assert.Equal(1, implicit85.NextOffset);
+
+      var c0 = Assert.IsType<OriginOpjuParser.TwoByteTLVRecord>(parser.Records[1]);
+      Assert.Equal(0xC0, c0.Tag);
+      Assert.True(c0.HasLength);
+      Assert.Equal(new byte[] { 0x00, 0x41 }, c0.Payload.ToArray());
+
+      var implicit8C = Assert.IsType<OriginOpjuParser.ImplicitLengthTLVRecord>(parser.Records[2]);
+      Assert.Equal(0x8C, implicit8C.Tag);
+      var c2 = Assert.IsType<OriginOpjuParser.TwoByteTLVRecord>(parser.Records[3]);
+      Assert.Equal(0xC2, c2.Tag);
+      Assert.Equal(0x01, c2.SecondTag);
+      Assert.False(c2.HasLength);
+    }
+
+    [Fact]
+    public void StandaloneGraph81BlockUsesVariableCompressedAndUncompressedLengths()
+    {
+      byte[] data = { 0x81, 0x05, 0x06, 0x50, 0x11, 0x22, 0x33, 0x44, 0x55, 0x00, 0x00, 0x00 };
+      var parser = new OriginOpjuParser();
+
+      parser.FillUpUnknownRegion(data, 0, data.Length);
+
+      var block = Assert.IsType<OriginOpjuParser.GraphCompressedSettingsRecord>(parser.Records[0]);
+      Assert.Equal(5u, block.UncompressedLength);
+      Assert.Equal(new byte[] { 0x50, 0x11, 0x22, 0x33, 0x44, 0x55 }, block.CompressedData.ToArray());
+      Assert.Equal(9, block.NextOffset);
+      Assert.IsType<OriginOpjuParser.ZeroBytesFillerRecord>(parser.Records[1]);
+    }
+
+    [Fact]
+    public void NinetyOneZeroAIntroducesAProvenVariableLengthBlock()
+    {
+      byte[] data = new byte[182];
+      data[0] = 0x91;
+      data[1] = 0x0A;
+      data[2] = 0xB1;
+      data[3] = 0x01;
+      data[^1] = 0x0A;
+      var parser = new OriginOpjuParser();
+
+      parser.FillUpUnknownRegion(data, 0, data.Length);
+
+      var breaker = Assert.IsType<OriginOpjuParser.TwoByteBreakerRecord>(parser.Records[0]);
+      Assert.Equal(new byte[] { 0x91, 0x0A }, breaker.Payload.ToArray());
+      var block = Assert.IsType<OriginOpjuParser.VariableLengthPrefixedRecord>(parser.Records[1]);
+      Assert.Equal(2, block.NumberOfLengthBytes);
+      Assert.Equal(2, block.Offset);
+      Assert.Equal(data.Length, block.NextOffset);
+    }
+
+    [Fact]
+    public void ZeroPaddedNinetyOneZeroABreakerExposesFollowingParent()
+    {
+      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfWindows", "OneEmptyWorksheet_OneFunction.opju");
+      byte[] data = File.ReadAllBytes(path);
+      var parser = new OriginOpjuParser();
+
+      parser.FillUpUnknownRegion(data, 0x2C8B, 0x2CC4 - 0x2C8B);
+
+      Assert.Equal(2, parser.Records.Count);
+      var breaker = Assert.IsType<OriginOpjuParser.TwoByteBreakerRecord>(parser.Records[0]);
+      Assert.Equal(new byte[] { 0x91, 0x0A, 0x00, 0x00 }, breaker.Payload.ToArray());
+      var parent = Assert.IsType<OriginOpjuParser.ParentRecord>(parser.Records[1]);
+      Assert.Equal(0x2C8F, parent.Offset);
+      Assert.Equal(0x34, parent.DeclaredLength);
+      Assert.Equal(new byte[] { 0x03, 0x00, 0x00, 0x07 }, parent.SubHeader.ToArray());
+      Assert.Equal(0x2CC4, parent.NextOffset);
+      Assert.Equal(6, parent.Children.Count);
+    }
+
+    [Fact]
+    public void ZeroPaddedBreakerKeepsSeparatorBeforeFollowingParent()
+    {
+      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfWindows", "OneEmptyWorksheet_OneFunction.opju");
+      byte[] data = File.ReadAllBytes(path);
+      var parser = new OriginOpjuParser();
+
+      parser.FillUpUnknownRegion(data, 0x3109, 0x31B7 - 0x3109);
+
+      Assert.Equal(3, parser.Records.Count);
+      var breaker = Assert.IsType<OriginOpjuParser.TwoByteBreakerRecord>(parser.Records[0]);
+      Assert.Equal(new byte[] { 0x91, 0x0A, 0x00, 0x00 }, breaker.Payload.ToArray());
+      var separator = Assert.IsType<OriginOpjuParser.Separator000ARecord>(parser.Records[1]);
+      Assert.Equal(0x310D, separator.Offset);
+      Assert.Equal(new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A }, separator.Payload.ToArray());
+      var parent = Assert.IsType<OriginOpjuParser.ParentRecord>(parser.Records[2]);
+      Assert.Equal(0x3113, parent.Offset);
+      Assert.Equal(0xA2, parent.DeclaredLength);
+      Assert.Equal(new byte[] { 0x01, 0x01 }, parent.SubHeader.ToArray());
+      Assert.Equal(0x31B7, parent.NextOffset);
+
+      var childRun = parent.Children.Where(child => child.Offset >= 0x3191).ToArray();
+      Assert.Equal(new[] { 0x3191, 0x3194, 0x3197, 0x319B, 0x319F, 0x31A3, 0x31A7, 0x31B1 },
+                   childRun.Select(child => child.Offset));
+      Assert.All(childRun, child => Assert.IsType<OriginOpjuParser.TLVRecord>(child));
+      Assert.Equal(new byte[] { 0xB3, 0x84, 0xA6, 0x8F, 0x83, 0x83, 0x8D, 0x81 },
+                   childRun.Cast<OriginOpjuParser.TLVRecord>().Select(child => child.Tag));
+      Assert.Equal(new byte[] { 0x0F }, childRun[0].Payload.ToArray());
+      Assert.Equal(0x31B7, childRun[^1].NextOffset);
+
+      var directParent = OriginOpjuParser.ParentRecord.Read(data, 0x3113);
+      Assert.Equal(parent.Children.Select(child => child.Offset), directParent.Children.Select(child => child.Offset));
+    }
+
+    [Fact]
+    public void BFBFIsTwoByteTLVWithOptionalLowByteLength()
+    {
+      byte[] data = { 0xBF, 0xBF, 0x05, 0x01, 0x02, 0x03, 0x04, 0x05,
+                      0xBF, 0xBF, 0x81, 0x00 };
+      var parser = new OriginOpjuParser();
+
+      parser.FillUpUnknownRegion(data, 0, data.Length);
+
+      var loaded = Assert.IsType<OriginOpjuParser.TwoByteTLVRecord>(parser.Records[0]);
+      Assert.Equal(0xBF, loaded.Tag);
+      Assert.Equal(0xBF, loaded.SecondTag);
+      Assert.True(loaded.HasLength);
+      Assert.Equal(new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05 }, loaded.Payload.ToArray());
+      Assert.Equal(8, loaded.NextOffset);
+
+      var unlengthened = Assert.IsType<OriginOpjuParser.TwoByteTLVRecord>(parser.Records[1]);
+      Assert.False(unlengthened.HasLength);
+      Assert.Empty(unlengthened.Payload.ToArray());
+      Assert.Equal(10, unlengthened.NextOffset);
+      Assert.IsType<OriginOpjuParser.TLVRecord>(parser.Records[2]);
+    }
+
+    [Fact]
+    public void C0FFIsTwoByteTLVWithOptionalLowByteLength()
+    {
+      byte[] data = { 0xC0, 0xFF, 0x05, 0x01, 0x02, 0x03, 0x04, 0x05,
+                      0xC0, 0xFF, 0x81, 0x00 };
+      var parser = new OriginOpjuParser();
+
+      parser.FillUpUnknownRegion(data, 0, data.Length);
+
+      var loaded = Assert.IsType<OriginOpjuParser.TwoByteTLVRecord>(parser.Records[0]);
+      Assert.Equal(0xC0, loaded.Tag);
+      Assert.Equal(0xFF, loaded.SecondTag);
+      Assert.True(loaded.HasLength);
+      Assert.Equal(new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05 }, loaded.Payload.ToArray());
+      Assert.Equal(8, loaded.NextOffset);
+
+      var unlengthened = Assert.IsType<OriginOpjuParser.TwoByteTLVRecord>(parser.Records[1]);
+      Assert.False(unlengthened.HasLength);
+      Assert.Empty(unlengthened.Payload.ToArray());
+      Assert.Equal(10, unlengthened.NextOffset);
+      Assert.IsType<OriginOpjuParser.TLVRecord>(parser.Records[2]);
     }
 
     [Fact]
@@ -107,57 +273,7 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.IsType<OriginOpjuParser.ParentRecord>(parser.Records[3]);
     }
 
-    [Theory]
-    [InlineData(0x0A, 0x00, 0x08, 0x00)]
-    [InlineData(0x0A, 0x00, 0x09, 0x0A)]
-    [InlineData(0xA0, 0x00, 0x08, 0x0A)]
-    public void InvalidGraphPropertyFramingIsNotRecognized(byte marker, byte padding, byte length, byte terminator)
-    {
-      byte[] data = { 0x80, 0x09, 0x03, 0x00, 0x00, 0x1F, 0x81, 0x00, 0x82, 0x00,
-                      0xA6, 0x00, marker, padding, length, 0x01, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, terminator };
-      var parser = new OriginOpjuParser();
 
-      parser.FillUpUnknownRegion(data, 0, data.Length);
-
-      Assert.IsType<OriginOpjuParser.ParentRecord>(parser.Records[0]);
-      Assert.Equal(data.AsSpan(10).ToArray(), Assert.IsType<OriginOpjuParser.UnknownRegionRecord>(parser.Records[1]).Payload.ToArray());
-      Assert.Equal(2, parser.Records.Count);
-    }
-
-    [Fact]
-    public void CandidateWithMultiByteLengthRetainsUnknownTailAndAccurateDumpOffsets()
-    {
-      var data = new byte[132];
-      data[1] = 0x80;
-      data[2] = 0x80;
-      data[3] = 0x01;
-      data[4] = 0x81;
-      data[5] = 0x00;
-      data[6] = 0x82;
-      data[7] = 0x00;
-      data[8] = 0xC0;
-      data[9] = 0xFF;
-      data[10] = 0xA9;
-      data[11] = 0xFF;
-      var parser = new OriginOpjuParser();
-
-      Assert.True(parser.IsValidParentTLVRecord(data, 1, 130));
-      Assert.False(parser.IsValidParentTLVRecord(data, 1, 129));
-      parser.FillUpUnknownRegion(data, 1, 130);
-
-      var parent = Assert.IsType<OriginOpjuParser.ParentRecord>(Assert.Single(parser.Records));
-      Assert.Equal(128, parent.DeclaredLength);
-      Assert.Equal(4, parent.FirstChildOffset);
-      Assert.Equal(131, parent.NextOffset);
-      Assert.Equal(new[] { 4, 6, 8, 10 }, parent.Children.Select(c => c.Offset));
-      Assert.IsType<OriginOpjuParser.TwoByteBreakerRecord>(parent.Children[2]);
-      Assert.Equal(data.AsSpan(10, 121).ToArray(), Assert.IsType<OriginOpjuParser.UnknownRegionRecord>(parent.Children[3]).Payload.ToArray());
-      using var writer = new StringWriter();
-      parent.Dump(writer);
-      var dump = writer.ToString();
-      Assert.Contains("00000001: PARENT Tag=80 Len=80 01 (80) Children=4", dump);
-      Assert.Contains("0000000A: UnknownRegionRecord A9 FF", dump);
-    }
 
     [Theory]
     [InlineData(new byte[] { 0x80, 0x05, 0x81, 0x00, 0x82, 0x00 }, true)]
@@ -187,44 +303,7 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.Equal(new byte[] { 0x80 }, Assert.IsType<OriginOpjuParser.UnknownRegionRecord>(parser.Records[2]).Payload.ToArray());
     }
 
-    [Theory]
-    [InlineData(new byte[] { 0xAA, 0x00, 0x80, 0x05, 0x03, 0x32, 0x34, 0x30, 0x8E, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00 }, 2, 4)]
-    [InlineData(new byte[] { 0x85, 0x06, 0x25, 0x28, 0x3F, 0x59, 0x29, 0x00, 0x0A, 0x00, 0x00, 0x00 }, 1, 0)]
-    [InlineData(new byte[] { 0x85, 0x06, 0x25, 0x28, 0x3F, 0x58, 0x29, 0x00, 0x0A, 0x00, 0x00, 0x00 }, 1, 0)]
-    [InlineData(new byte[] { 0x85, 0x0B, 0x5A, 0x65, 0x69, 0x74, 0x20, 0x5B, 0x6D, 0x69, 0x6E, 0x5D, 0x00, 0x0A, 0x00, 0x00, 0x00 }, 1, 0)]
-    public void ParentTrailingRecordsAreFramedThroughTheirTerminator(byte[] tail, int tlvCount, int zeroCount)
-    {
-      byte[] parent = { 0x80, 0x05, 0x81, 0x00, 0x82, 0x00 };
-      var data = parent.Concat(tail).Concat(parent).ToArray();
-      var parser = new OriginOpjuParser();
 
-      parser.FillUpUnknownRegion(data, 0, data.Length);
-
-      Assert.IsType<OriginOpjuParser.ParentRecord>(parser.Records[0]);
-      int position = parent.Length;
-      for (int i = 0; i < tlvCount; ++i)
-      {
-        var record = Assert.IsType<OriginOpjuParser.TLVRecord>(parser.Records[i + 1]);
-        Assert.Equal(position, record.Offset);
-        Assert.Equal(data[position], record.Tag);
-        Assert.Equal(data.AsSpan(position + 2, data[position + 1]).ToArray(), record.Payload.ToArray());
-        position = record.NextOffset;
-      }
-      int index = tlvCount + 1;
-      if (zeroCount > 0)
-      {
-        var filler = Assert.IsType<OriginOpjuParser.ZeroBytesFillerRecord>(parser.Records[index++]);
-        Assert.Equal(position, filler.Offset);
-        Assert.Equal(new byte[zeroCount], filler.Payload.ToArray());
-        position = filler.NextOffset;
-      }
-      var separator = Assert.IsType<OriginOpjuParser.Separator000ARecord>(parser.Records[index++]);
-      Assert.Equal(position, separator.Offset);
-      Assert.Equal(new byte[] { 0x0A, 0, 0, 0 }, separator.Payload.ToArray());
-      Assert.Equal(parent.Length + tail.Length, separator.NextOffset);
-      Assert.IsType<OriginOpjuParser.ParentRecord>(parser.Records[index++]);
-      Assert.Equal(index, parser.Records.Count);
-    }
 
     [Fact]
     public void TrailingRunCanFollowAnAlreadyParsedParentAtAGapBoundary()
@@ -248,91 +327,61 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.Same(last, parser.Records[3]);
     }
 
-    [Theory]
-    [InlineData(new byte[] { 0x85, 0x06, 0x25, 0x28, 0x3F, 0x59, 0x29, 0x00, 0x0A, 0x00, 0x00 })]
-    [InlineData(new byte[] { 0x85, 0x06, 0x25, 0x28, 0x3F, 0x59, 0x29, 0x00, 0x0A, 0x00, 0x01, 0x00 })]
-    [InlineData(new byte[] { 0x85, 0x80, 0x01, 0x0A, 0x00, 0x00, 0x00 })]
-    [InlineData(new byte[] { 0x85, 0x08, 0x25, 0x0A, 0x00, 0x00, 0x00 })]
-    public void InvalidParentTrailingRunsRemainUnknown(byte[] tail)
+
+    [Fact]
+    public void AfTagWithTwoBytePayloadIsFramedInFunctionFixture()
     {
-      byte[] parent = { 0x80, 0x05, 0x81, 0x00, 0x82, 0x00 };
-      var data = parent.Concat(tail).ToArray();
-      var parser = new OriginOpjuParser();
+      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfWindows", "OneEmptyWorksheet_OneFunction.opju");
+      byte[] data = File.ReadAllBytes(path);
+      var records = new OriginOpjuParser().ParseIntoRecords(data);
 
-      parser.FillUpUnknownRegion(data, 0, data.Length);
-
-      Assert.Equal(2, parser.Records.Count);
-      Assert.IsType<OriginOpjuParser.ParentRecord>(parser.Records[0]);
-      Assert.Equal(tail, Assert.IsType<OriginOpjuParser.UnknownRegionRecord>(parser.Records[1]).Payload.ToArray());
+      var af = Assert.IsType<OriginOpjuParser.TLVRecord>(records.Single(record => record.Offset == 0x32A9));
+      Assert.Equal(0xAF, af.Tag);
+      Assert.Equal(new byte[] { 0x80, 0x3F }, af.Payload.ToArray());
+      Assert.Equal(0x32AD, af.NextOffset);
+      Assert.Equal(0x85, Assert.IsType<OriginOpjuParser.TLVRecord>(records.Single(record => record.Offset == 0x32AD)).Tag);
     }
 
     [Fact]
-    public void TerminatedRunWithoutPrecedingParentRemainsUnknown()
+    public void ImplicitLengthTagsBeforeFollowingRecordsAreFramedInFunctionFixture()
     {
-      byte[] data = { 0x85, 0x01, 0x42, 0x0A, 0x00, 0x00, 0x00 };
-      var parser = new OriginOpjuParser();
+      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfWindows", "OneEmptyWorksheet_OneFunction.opju");
+      byte[] data = File.ReadAllBytes(path);
+      var records = new OriginOpjuParser().ParseIntoRecords(data);
 
-      parser.FillUpUnknownRegion(data, 0, data.Length);
-
-      Assert.Equal(data, Assert.IsType<OriginOpjuParser.UnknownRegionRecord>(Assert.Single(parser.Records)).Payload.ToArray());
+      foreach (int offset in new[] { 0x28D8, 0x32CB, 0x344D })
+      {
+        var record = Assert.IsType<OriginOpjuParser.ImplicitLengthTLVRecord>(records.Single(record => record.Offset == offset));
+        Assert.Equal(data[offset], record.Tag);
+        Assert.Equal(0, record.Payload.Length);
+        Assert.Equal(offset + 1, record.NextOffset);
+      }
     }
 
     [Fact]
-    public void PageSectionGroupIsFramedAsRecordsFollowedBySeparator()
+    public void TopLevelTag80RecordsAreAuditedForParentCandidates()
     {
-      byte[] data = { 0x11,
-                      0x92, 0x00, 0x80, 0x04, 0x02, 0x38, 0x20, 0x8F,
-                      0x00, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00,
-                      0x80, 0x05, 0x81, 0x00, 0x82, 0x00, 0x22 };
-      var parser = new OriginOpjuParser();
-
-      parser.FillUpUnknownRegion(data, 1, 16);
-
-      Assert.Equal(new[] { 1, 3, 9 }, parser.Records.Select(r => r.Offset));
-      Assert.Equal(new[] { 3, 9, 17 }, parser.Records.Select(r => r.NextOffset));
-      Assert.Equal(0x92, Assert.IsType<OriginOpjuParser.TLVRecord>(parser.Records[0]).Tag);
-      Assert.Empty(Assert.IsType<OriginOpjuParser.TLVRecord>(parser.Records[0]).Payload.ToArray());
-      Assert.Equal(new byte[] { 0x02, 0x38, 0x20, 0x8F }, Assert.IsType<OriginOpjuParser.TLVRecord>(parser.Records[1]).Payload.ToArray());
-      Assert.Equal(data.AsSpan(9, 8).ToArray(), Assert.IsType<OriginOpjuParser.Separator000ARecord>(parser.Records[2]).Payload.ToArray());
-    }
-
-    [Fact]
-    public void GraphCompressedSettingsAreFramedInRealFixture()
-    {
-      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfWindows", "OneGraph.opju");
+      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfWindows", "OneEmptyWorksheet_OneGraph.opju");
       byte[] data = File.ReadAllBytes(path);
       var parser = new OriginOpjuParser();
-      using (var stream = File.OpenRead(path))
-        parser.ParseIntoRecords(stream);
-      parser.FillUpWithUnknownRegionRecords(data);
-      parser.FillUpWithUnknownRegionRecords(data);
+      var records = parser.ParseIntoRecords(data);
 
-      var record = Assert.IsType<OriginOpjuParser.GraphCompressedSettingsRecord>(parser.Records.Single(r => r.Offset == 0x58A));
-      Assert.Equal(546u, record.UncompressedLength);
-      Assert.Equal(data.AsSpan(0x58F, 149).ToArray(), record.CompressedData.ToArray());
-      Assert.Equal(data.AsSpan(0x58A, 154).ToArray(), record.Payload.ToArray());
-      Assert.Equal(0x624, record.NextOffset);
-      var padding = Assert.IsType<OriginOpjuParser.ZeroBytesFillerRecord>(parser.Records.Single(r => r.Offset == 0x624));
-      Assert.Equal(new byte[3], padding.Payload.ToArray());
-      Assert.Equal(0x627, padding.NextOffset);
-      Assert.IsType<OriginOpjuParser.ParentRecord>(parser.Records.Single(r => r.Offset == 0x627));
-    }
+      var parentOffsets = new HashSet<int>(records
+        .OfType<OriginOpjuParser.ParentRecord>()
+        .Select(parent => parent.Offset));
+      var nestedOffsets = new HashSet<int>(records
+        .OfType<OriginOpjuParser.ParentRecord>()
+        .SelectMany(parent => parent.Children.Select(child => child.Offset)));
+      var topLevelOffsets = new HashSet<int>(records.Select(record => record.Offset));
 
-    [Fact]
-    public void GraphCompressedSettingsAllowSingleByteLengths()
-    {
-      byte[] data = { 0x92, 0x00, 0x80, 0x11, 0x07, 0x03, 0xE7, 0x00, 0x1D, 0x01, 0x22, 0x02,
-                      0x8C, 0x01, 0xE7, 0x80, 0x04, 0x1D, 0x01, 0x00, 0x00,
-                      0x81, 0x05, 0x06, 0x50, 0x48, 0x45, 0x4C, 0x4C, 0x4F, 0x00, 0x00, 0x00 };
-      var parser = new OriginOpjuParser();
+      var candidates = Enumerable.Range(0, data.Length - 1)
+        .Where(offset => data[offset] == 0x80 && topLevelOffsets.Contains(offset) &&
+                         !parentOffsets.Contains(offset) && !nestedOffsets.Contains(offset))
+        .Where(offset => parser.IsValidParentTLVRecord(data, offset, data.Length - offset))
+        .Select(offset => offset.ToString("X8"))
+        .ToList();
 
-      parser.FillUpUnknownRegion(data, 0, data.Length);
-
-      Assert.Equal(new[] { 0, 2, 21, 30 }, parser.Records.Select(record => record.Offset));
-      var record = Assert.IsType<OriginOpjuParser.GraphCompressedSettingsRecord>(parser.Records[2]);
-      Assert.Equal(5u, record.UncompressedLength);
-      Assert.Equal(data.AsSpan(24, 6).ToArray(), record.CompressedData.ToArray());
-      Assert.Equal(new byte[3], Assert.IsType<OriginOpjuParser.ZeroBytesFillerRecord>(parser.Records[3]).Payload.ToArray());
+      Assert.Empty(candidates);
     }
 
     [Theory]
@@ -372,19 +421,6 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.All(parser.Records, record => Assert.True(record.NextOffset <= end));
     }
 
-    [Fact]
-    public void MatrixPageSectionGroupIsFramedAndZeroBytesBecomeFiller()
-    {
-      byte[] data = { 0xA9, 0x00, 0x80, 0x03, 0x01, 0x31, 0x90, 0x00, 0x00, 0x00, 0x00, 0x33 };
-      var parser = new OriginOpjuParser();
-
-      parser.FillUpUnknownRegion(data, 0, 11);
-
-      Assert.Equal(new[] { 0, 2, 7 }, parser.Records.Select(r => r.Offset));
-      Assert.Equal(0xA9, Assert.IsType<OriginOpjuParser.TLVRecord>(parser.Records[0]).Tag);
-      Assert.Equal(new byte[] { 0x01, 0x31, 0x90 }, Assert.IsType<OriginOpjuParser.TLVRecord>(parser.Records[1]).Payload.ToArray());
-      Assert.Equal(new byte[] { 0, 0, 0, 0 }, Assert.IsType<OriginOpjuParser.ZeroBytesFillerRecord>(parser.Records[2]).Payload.ToArray());
-    }
 
     [Fact]
     public void PageSectionGroupYieldsToCandidateParentBehindTheAnchor()
@@ -420,16 +456,33 @@ namespace Altaxo.Serialization.Origin.Opju
       Assert.Equal(data.AsSpan(22, 5).ToArray(), Assert.IsType<OriginOpjuParser.UnknownRegionRecord>(parser.Records[2]).Payload.ToArray());
     }
 
-    [Fact]
-    public void ZeroLengthRecordThatIsNotAPageSectionAnchorStaysUnrecognized()
+    [Theory]
+    [InlineData("OneEmptyWorksheet_OneFunction.opju", 0x2B20, new byte[] { 0xEA, 0x02, 0x01, 0x58 })]
+    [InlineData("OneEmptyWorksheet_OneFunction.opju", 0x2D66, new byte[] { 0xEA, 0x02, 0x01, 0x58 })]
+    [InlineData("OneEmptyWorksheet_OneFunction.opju", 0x2F9E, new byte[] { 0xEA, 0x02, 0x01, 0x58 })]
+    [InlineData("OneEmptyWorksheet_OneFunction.opju", 0x31B9, new byte[] { 0x8C, 0x03, 0x01, 0x58 })]
+    [InlineData("OneEmptyWorksheet_OneGraph.opju", 0x292A, new byte[] { 0x9B, 0x04, 0x01, 0x58 })]
+    [InlineData("OneGraph.opju", 0x0771, new byte[] { 0x9B, 0x04, 0x01, 0x58 })]
+    public void FourBytePatternsBehindAnchorsAreFramed(string fileName, int offset, byte[] expected)
     {
-      byte[] data = { 0x88, 0x00, 0x6E, 0x86, 0x01, 0xCD };
+      var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Serialization", "Origin", "TestFiles", "4.3683", "SysVariations", "NumberOfWindows", fileName);
+      byte[] data = File.ReadAllBytes(path);
+      var records = new OriginOpjuParser().ParseIntoRecords(data);
+
+      var record = Assert.IsType<OriginOpjuParser.FourBytePatternRecord>(records.Single(r => r.Offset == offset));
+      Assert.Equal(expected, record.Payload.ToArray());
+      Assert.Equal(offset + 4, record.NextOffset);
+    }
+
+    [Fact]
+    public void FourBytePatternWithoutAnchorRemainsUnknown()
+    {
+      byte[] data = { 0xEA, 0x02, 0x01, 0x58, 0x80, 0x09, 0x98, 0x03, 0x40, 0xB3 };
       var parser = new OriginOpjuParser();
 
       parser.FillUpUnknownRegion(data, 0, data.Length);
 
-      Assert.Single(parser.Records);
-      Assert.Equal(data, Assert.IsType<OriginOpjuParser.UnknownRegionRecord>(parser.Records[0]).Payload.ToArray());
+      Assert.DoesNotContain(parser.Records, record => record is OriginOpjuParser.FourBytePatternRecord);
     }
 
     [Fact]

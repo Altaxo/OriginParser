@@ -1,0 +1,45 @@
+{
+  "project": "OneEmptyWorksheet_OneFigure.opju",
+  "folders": [
+    "/OneEmptyWorksheet_OneFigure/",
+    "/OneEmptyWorksheet_OneFigure/M\u00FCnchen/"
+  ],
+  "windows": [
+    {
+      "name": "Biro",
+      "longName": "\u00C4cht",
+      "folder": "/OneEmptyWorksheet_OneFigure/M\u00FCnchen/",
+      "created": "18.11.2026 11:18:53",
+      "modified": "18.11.2026 16:59:32",
+      "comment": "This is the worksheet window B_i_r_o",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "K\u00FCbel",
+          "longName": "",
+          "comment": "",
+          "rows": 0,
+          "columnCount": 0,
+          "columns": []
+        }
+      ]
+    },
+    {
+      "name": "Fig10",
+      "longName": "Man_Graph2D_Intro_Fig010.png",
+      "folder": "/OneEmptyWorksheet_OneFigure/M\u00FCnchen/",
+      "created": "18.12.2026 13:44:21",
+      "modified": "18.12.2026 13:44:58",
+      "comment": "This is Figure 10",
+      "typeCode": 29,
+      "type": "image",
+      "width": 685,
+      "height": 460,
+      "channels": 4,
+      "frames": 1,
+      "mediaTypeCode": 1
+    }
+  ],
+  "looseDatasets": []
+}

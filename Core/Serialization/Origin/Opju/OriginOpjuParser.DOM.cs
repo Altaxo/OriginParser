@@ -28,7 +28,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text;
 
 namespace Altaxo.Serialization.Origin.Opju
 {
@@ -61,6 +60,16 @@ namespace Altaxo.Serialization.Origin.Opju
     /// Gets the graphs.
     /// </summary>
     public List<Graph> Graphs { get; set; } = [];
+
+    /// <summary>
+    /// Gets the images.
+    /// </summary>
+    public List<Image> Images { get; set; } = [];
+
+    /// <summary>
+    /// Gets the layouts.
+    /// </summary>
+    public List<Layout> Layouts { get; set; } = [];
 
     /// <summary>
     /// Gets the notes.
@@ -118,6 +127,16 @@ namespace Altaxo.Serialization.Origin.Opju
       Window window;
       switch (kind)
       {
+        case WindowKind.Image:
+          window = Images.First(item => ReferenceEquals(item.DescriptionRecord, windowRecord));
+          break;
+
+        case WindowKind.Layout:
+          var layout = new Layout { Name = windowRecord.Name };
+          Layouts.Add(layout);
+          window = layout;
+          break;
+
         case WindowKind.Graph:
           if (!_graphsByName.TryGetValue(windowRecord.Name, out var graph))
           {
@@ -171,6 +190,9 @@ namespace Altaxo.Serialization.Origin.Opju
     /// <exception cref="InvalidDataException">The description holds the application marker more than once.</exception>
     WindowKind ReadWindowKind(WindowRecord window)
     {
+      if (Images.Any(item => ReferenceEquals(item.DescriptionRecord, window)))
+        return WindowKind.Image;
+
       TLVRecord? applicationMarker = null;
       TLVRecord? templateMarker = null;
 
@@ -195,6 +217,9 @@ namespace Altaxo.Serialization.Origin.Opju
         // for example the master page of a layout; its kind stays unresolved.
         if (templateMarker is null)
           return WindowKind.Other;
+
+        if (templateMarker.Payload.Span.SequenceEqual("LAYOUT"u8))
+          return WindowKind.Layout;
 
         return WindowKind.Graph;
       }
@@ -384,10 +409,11 @@ namespace Altaxo.Serialization.Origin.Opju
     /// and <c>0x81</c>; behind any other tag a short printable payload names something else, so it is not classified.
     /// </para>
     /// <para>
-    /// The extended form holds the name behind the two byte marker <c>17 17</c> or <c>17 00</c>, and occurs behind the
-    /// tags <c>0x80</c>, <c>0x82</c> and <c>0x85</c>. The identifier of the template is repeated in another child of
-    /// the description, and the settings of the template can stand behind the name or - in one observed description -
-    /// in front of it.
+    /// The extended form holds the name behind a two byte marker - <c>17 17</c>, <c>17 00</c> or <c>11 00</c> - which
+    /// stands behind the zero byte that closes the settings block in front of it. It occurs behind the tags <c>0x80</c>,
+    /// <c>0x81</c>, <c>0x82</c>, <c>0x84</c> and <c>0x85</c>. The identifier of the template is repeated in another
+    /// child of the description, and the settings of the template can stand behind the name or - in one observed
+    /// description - in front of it.
     /// </para>
     /// </remarks>
     static bool IsGraphTemplateMarker(TLVRecord record)
@@ -399,9 +425,17 @@ namespace Altaxo.Serialization.Origin.Opju
       if (record.Tag is 0x80 or 0x81 && (IsTemplateName(payload) || IsNameClosedBySettings(payload)))
         return true;
 
-      for (int i = 2; i + 4 <= payload.Length; ++i)
+      // The marker in front of the name is a two byte value that varies with the template; the corpus holds the
+      // markers 17 17, 17 00 and 11 00. Its first byte is 17 or 11, its second byte is 17 or 00, and the name
+      // behind it is a printable template name. The settings block in front of the marker ends with a zero byte,
+      // so the scan looks for that zero behind which the marker and the name stand.
+      for (int i = 4; i + 4 <= payload.Length; ++i)
       {
-        if (payload[i] != 0x17 || (payload[i + 1] != 0x17 && payload[i + 1] != 0x00))
+        if (payload[i - 1] != 0)
+          continue;
+        if (payload[i] != 0x17 && payload[i] != 0x11)
+          continue;
+        if (payload[i + 1] != 0x17 && payload[i + 1] != 0x00)
           continue;
 
         var name = payload[(i + 2)..];
@@ -467,6 +501,12 @@ namespace Altaxo.Serialization.Origin.Opju
 
       /// <summary>A graph window.</summary>
       Graph,
+
+      /// <summary>A layout window.</summary>
+      Layout,
+
+      /// <summary>An image window.</summary>
+      Image,
 
       /// <summary>A window whose kind stays unresolved, such as the master page of a layout.</summary>
       Other
@@ -1421,14 +1461,14 @@ namespace Altaxo.Serialization.Origin.Opju
         ? WidthRecord.Payload.Span[..WidthLength]
         : WidthRecord.Payload.Span.Slice(WidthRecord.Payload.Length - WidthLength, WidthLength);
 
-        /// <summary>Tells whether the width stands in front of the further properties of the width record instead of
-        /// behind them.</summary>
-        public bool WidthIsLeading { get; init; }
+      /// <summary>Tells whether the width stands in front of the further properties of the width record instead of
+      /// behind them.</summary>
+      public bool WidthIsLeading { get; init; }
 
-        /// <summary>Gets the text that continues the name of <see cref="NameRecord"/>, or <see langword="null"/> when
-        /// the name is complete within that record.</summary>
-        public string? NameTail { get; init; }
-      }
+      /// <summary>Gets the text that continues the name of <see cref="NameRecord"/>, or <see langword="null"/> when
+      /// the name is complete within that record.</summary>
+      public string? NameTail { get; init; }
+    }
 
     /// <summary>Holds a book while its datasets are read, because a sheet record is immutable and is therefore replaced
     /// whenever a column is added to it.</summary>
@@ -1513,6 +1553,11 @@ namespace Altaxo.Serialization.Origin.Opju
       /// </summary>
       internal ReadOnlyMemory<byte> PreviewImageBytes { get; set; }
 
+      /// <summary>
+      /// Indicated whether or not a preview image is available for this window.
+      /// </summary>
+      public bool IsPreviewImageAvailable => !PreviewImageBytes.IsEmpty;
+
       /// <summary>Returns a read-only stream over the PNG preview image of the window.</summary>
       /// <exception cref="InvalidOperationException">The window has no preview image.</exception>
       protected Stream OpenPreviewImageStream()
@@ -1550,6 +1595,33 @@ namespace Altaxo.Serialization.Origin.Opju
     {
       /// <summary>Returns a read-only stream over the PNG preview image associated with the graph.</summary>
       /// <exception cref="InvalidOperationException">The graph has no preview image.</exception>
+      public Stream GetPreviewImageStream() => OpenPreviewImageStream();
+    }
+
+    /// <summary>A layout window.</summary>
+    public class Layout : Window
+    {
+      /// <summary>Returns a read-only stream over the PNG preview image associated with the layout.</summary>
+      /// <exception cref="InvalidOperationException">The layout has no preview image.</exception>
+      public Stream GetPreviewImageStream() => OpenPreviewImageStream();
+    }
+
+    /// <summary>An image window.</summary>
+    public class Image : Window
+    {
+      internal ReadOnlyMemory<byte> ImageBytes { get; set; }
+
+      /// <summary>Returns a read-only stream over the decoded PNG stored in this window.</summary>
+      /// <exception cref="InvalidOperationException">The image data is unavailable.</exception>
+      public Stream GetImageStream()
+      {
+        if (ImageBytes.IsEmpty)
+          throw new InvalidOperationException($"The image window \"{Name}\" has no image data.");
+        return new MemoryStream(ImageBytes.ToArray(), writable: false);
+      }
+
+      /// <summary>Returns a read-only stream over the PNG preview image associated with the image.</summary>
+      /// <exception cref="InvalidOperationException">The image has no preview image.</exception>
       public Stream GetPreviewImageStream() => OpenPreviewImageStream();
     }
 

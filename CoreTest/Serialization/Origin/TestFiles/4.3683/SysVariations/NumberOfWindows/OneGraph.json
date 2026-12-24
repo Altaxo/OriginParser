@@ -1,0 +1,65 @@
+{
+  "project": "OneGraph.opju",
+  "folders": [
+    "/OneGraph/",
+    "/OneGraph/M\u00FCnchen/",
+    "/OneGraph/M\u00FCnchen/\u00D6sten/"
+  ],
+  "windows": [
+    {
+      "name": "Valencia",
+      "longName": "Troms\u00F8",
+      "folder": "/OneGraph/M\u00FCnchen/\u00D6sten/",
+      "created": "18.11.2026 14:23:47",
+      "modified": "19.11.2026 11:43:21",
+      "comment": "This is the graph window V_a_l_e_n_c_i_a",
+      "typeCode": 3,
+      "type": "graph",
+      "layers": [
+        {
+          "name": "Layer1",
+          "axes": {
+            "x": {
+              "title": "%(?X)",
+              "from": 0,
+              "to": 10,
+              "step": 2,
+              "scaleCode": 1
+            },
+            "y": {
+              "title": "%(?Y)",
+              "from": 0,
+              "to": 10,
+              "step": 2,
+              "scaleCode": 1
+            }
+          },
+          "plots": [],
+          "objects": [
+            {
+              "name": "YR",
+              "text": "%(?Y)"
+            },
+            {
+              "name": "XT",
+              "text": "%(?X)"
+            },
+            {
+              "name": "YL",
+              "text": "%(?Y)"
+            },
+            {
+              "name": "XB",
+              "text": "%(?X)"
+            },
+            {
+              "name": "Legend",
+              "text": "\\l(1) %(1)"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

@@ -1,0 +1,43 @@
+{
+  "project": "Matrix137x179.opj",
+  "folders": [
+    "/Matrix137x179/",
+    "/Matrix137x179/Folder1/"
+  ],
+  "windows": [
+    {
+      "name": "MBook1",
+      "longName": "",
+      "folder": "/Matrix137x179/Folder1/",
+      "created": "11.11.2024 14:44:59",
+      "modified": "11.11.2024 14:47:33",
+      "comment": "",
+      "typeCode": 1,
+      "type": "matrixBook",
+      "sheets": [
+        {
+          "name": "MSheet1",
+          "longName": "",
+          "comment": "",
+          "rows": 179,
+          "columns": 137,
+          "xyRange": [
+            13,
+            21,
+            17,
+            37
+          ],
+          "objects": [
+            {
+              "name": "1",
+              "longName": "",
+              "units": "",
+              "comments": ""
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

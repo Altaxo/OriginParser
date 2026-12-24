@@ -26,6 +26,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace Altaxo.Serialization.Origin.Opju
 {
@@ -51,7 +52,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public virtual void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: {IntermediateDump} {BitConverter.ToString(Payload.Span[..Math.Min(16, Payload.Length)].ToArray()).Replace('-', ' ')}");
+        writer.WriteLine($"{Offset:X8}: {IntermediateDump}{FillText} {BitConverter.ToString(Payload.Span[..Math.Min(16, Payload.Length)].ToArray()).Replace('-', ' ')}");
 
         if (Payload.Length > 16)
         {
@@ -79,6 +80,20 @@ namespace Altaxo.Serialization.Origin.Opju
       /// </summary>
       public virtual string IntermediateDump => this.GetType().Name;
 
+      /// <summary>
+      /// A flag that indicates whether the record has been created in the fill stage (after the regular record parsing took place).
+      /// </summary>
+      public bool FilledFlag { get; private set; } = InFillMode.Value;
+
+      /// <summary>
+      /// Is the parser at the end and therefore in fill mode or not.
+      /// </summary>
+      public static ThreadLocal<bool> InFillMode { get; } = new ThreadLocal<bool>(() => false);
+
+      /// <summary>
+      /// Indicator string whether or not the record was created in the fill stage (thus not in the regular parsing stage).
+      /// </summary>
+      public string FillText => FilledFlag ? " (filled)" : "";
     }
 
     /// <summary>A candidate length-prefixed value in the project stream.</summary>
@@ -116,7 +131,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.Write($"{Offset:X8}: TLV Tag={Tag:X2} Len={Payload.Length:X2} Content={BitConverter.ToString(Payload.Span[..Math.Min(14, Payload.Length)].ToArray()).Replace('-', ' ')}");
+        writer.Write($"{Offset:X8}: TLV{FillText} Tag={Tag:X2} Len={Payload.Length:X2} Content={BitConverter.ToString(Payload.Span[..Math.Min(14, Payload.Length)].ToArray()).Replace('-', ' ')}");
 
         for (int i = 14; i < Payload.Length; i += 16)
         {
@@ -132,19 +147,45 @@ namespace Altaxo.Serialization.Origin.Opju
       }
     }
 
+    /// <summary>A TLV record whose payload is split by 7F continuation-length markers.</summary>
+    [System.Diagnostics.DebuggerDisplay("{DebuggerDisplay,nq}")]
+    public record ChunkedTLVRecord : TLVRecord
+    {
+      /// <summary>Gets the length of each payload chunk, excluding the continuation-length markers.</summary>
+      public required IReadOnlyList<int> ChunkLengths { get; init; }
+
+      /// <inheritdoc/>
+      public override int NextOffset
+      {
+        get
+        {
+          int length = 2;
+          foreach (int chunkLength in ChunkLengths)
+            length += chunkLength;
+          length += ChunkLengths.Count - 1;
+          return Offset + length;
+        }
+      }
+
+      private string DebuggerDisplay => $"TLV Offs={Offset:X}, Tag={Tag:X2}, ChunkedLength={Payload.Length:X2}, Chunks={ChunkLengths.Count}";
+    }
+
     /// <summary>A TLV record whose tag consists of two bytes and whose length is stored in one byte.</summary>
     public record TwoByteTLVRecord : TLVRecord
     {
       /// <summary>Gets the second byte of the two-byte tag.</summary>
       public required byte SecondTag { get; init; }
 
+      /// <summary>Gets whether this record has an explicit length byte.</summary>
+      public bool HasLength { get; init; } = true;
+
       /// <inheritdoc/>
-      public override int NextOffset => Offset + 3 + Payload.Length;
+      public override int NextOffset => Offset + (HasLength ? 3 + Payload.Length : 2);
 
       /// <inheritdoc/>
       public override void Dump(TextWriter writer)
       {
-        writer.Write($"{Offset:X8}: TLV Tag={Tag:X2} {SecondTag:X2} Len={Payload.Length:X2} Content={BitConverter.ToString(Payload.Span[..Math.Min(14, Payload.Length)].ToArray()).Replace('-', ' ')}");
+        writer.Write($"{Offset:X8}: TLV{FillText} Tag={Tag:X2} {SecondTag:X2}{(HasLength ? $" Len={Payload.Length:X2} Content={BitConverter.ToString(Payload.Span[..Math.Min(14, Payload.Length)].ToArray()).Replace('-', ' ')}" : " (without length)")}");
 
         for (int i = 14; i < Payload.Length; i += 16)
         {
@@ -157,6 +198,28 @@ namespace Altaxo.Serialization.Origin.Opju
           writer.Write($" (\"{Text}\")");
         writer.WriteLine();
       }
+    }
+
+    /// <summary>A two-byte-tag TLV record whose payload is split by 7F continuation-length markers.</summary>
+    public sealed record ChunkedTwoByteTLVRecord : TwoByteTLVRecord
+    {
+      /// <summary>Gets the length of each payload chunk, excluding the continuation-length markers.</summary>
+      public required IReadOnlyList<int> ChunkLengths { get; init; }
+
+      /// <inheritdoc/>
+      public override int NextOffset
+      {
+        get
+        {
+          int length = 3;
+          foreach (int chunkLength in ChunkLengths)
+            length += chunkLength;
+          length += ChunkLengths.Count - 1;
+          return Offset + length;
+        }
+      }
+
+      private string DebuggerDisplay => $"TLV Offs={Offset:X}, Tag={Tag:X2} {SecondTag:X2}, ChunkedLength={Payload.Length:X2}, Chunks={ChunkLengths.Count}";
     }
 
     /// <summary>A candidate value record that is written without its length byte, i.e. whose content begins directly behind its tag.</summary>
@@ -175,7 +238,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <inheritdoc/>
       public override void Dump(TextWriter writer)
       {
-        writer.Write($"{Offset:X8}: TLV Tag={Tag:X2} Content={BitConverter.ToString(Payload.Span[..Payload.Length].ToArray()).Replace('-', ' ')} (without length byte)");
+        writer.Write($"{Offset:X8}: TLV{FillText} Tag={Tag:X2} Content={BitConverter.ToString(Payload.Span[..Payload.Length].ToArray()).Replace('-', ' ')} (without length byte)");
 
         if (Text is not null)
           writer.Write($" (\"{Text}\")");
@@ -202,7 +265,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <inheritdoc/>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: TLV Tag={Tag:X2} Content={BitConverter.ToString(Payload.ToArray()).Replace('-', ' ')} (repeated-prefix dates)");
+        writer.WriteLine($"{Offset:X8}: TLV{FillText} Tag={Tag:X2} Content={BitConverter.ToString(Payload.ToArray()).Replace('-', ' ')} (repeated-prefix dates)");
       }
     }
 
@@ -221,7 +284,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <inheritdoc/>
       /// <remarks>The tag is written instead of a payload, because the payload of this record is the tag byte.</remarks>
       public override void Dump(TextWriter writer) =>
-          writer.WriteLine($"{Offset:X8}: TLV Tag={Tag:X2} Long name field, content framed by the variable length byte counts behind the tag");
+          writer.WriteLine($"{Offset:X8}: TLV{FillText} Tag={Tag:X2} Long name field, content framed by the variable length byte counts behind the tag");
     }
 
     /// <summary>A region that could not be interpreted as candidate value records.</summary>
@@ -237,6 +300,12 @@ namespace Altaxo.Serialization.Origin.Opju
 
     /// <summary>A separator region containing the 0x0A record marker.</summary>
     public record Separator000ARecord : UnknownRegionRecord
+    {
+    }
+
+    /// <summary>A four-byte pattern recognized directly behind a separator or an empty 9A TLV.</summary>
+    /// <remarks>The payload contains the complete four-byte sequence, including its first two bytes.</remarks>
+    public record FourBytePatternRecord : UnknownRegionRecord
     {
     }
 
@@ -256,8 +325,9 @@ namespace Altaxo.Serialization.Origin.Opju
     }
 
     /// <summary>
-    /// The two byte breaker <c>C0 FF</c>, <c>C1 FF</c> or <c>BF BF</c> that interrupts the run of child records of a
-    /// parent record, see <see cref="ParentRecord.ReadParts"/>.
+    /// A breaker record. The usual child-record breaker is <c>C1 FF</c>, see <see cref="ParentRecord.ReadParts"/>;
+    /// <c>C0 FF</c> and <c>BF BF</c> are interpreted as two-byte TLVs. The <c>91 0A</c> form can also carry two
+    /// zero bytes, in which case its payload is <c>91 0A 00 00</c>.
     /// </summary>
     public record TwoByteBreakerRecord : UnknownRegionRecord
     {
@@ -306,13 +376,19 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: VALUEBLOCK Items={Item.ItemType} Count={ItemCount} Length={Payload.Length:X} Content=");
+        writer.WriteLine($"{Offset:X8}: VALUEBLOCK{FillText} Items={Item.ItemType} Count={ItemCount} Length={Payload.Length:X} Content=");
         DumpPayload(writer);
       }
     }
 
     /// <summary>The project header bytes preceding the sequential body records.</summary>
     public record ProjectHeaderRecord : UnknownRegionRecord
+    {
+
+    }
+
+    /// <summary>The 3-byte or 4-byte header after the project tree or preview-image table.</summary>
+    public record FileTrailerHeaderRecord : UnknownRegionRecord
     {
 
     }
@@ -352,7 +428,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: IMGTBL Images={ImageCount} Length={Payload.Length:X} Content={BitConverter.ToString(Payload.Span[..Math.Min(16, Payload.Length)].ToArray()).Replace('-', ' ')}");
+        writer.WriteLine($"{Offset:X8}: IMGTBL{FillText} Images={ImageCount} Length={Payload.Length:X} Content={BitConverter.ToString(Payload.Span[..Math.Min(16, Payload.Length)].ToArray()).Replace('-', ' ')}");
       }
     }
 
@@ -381,7 +457,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: PNG Length={Payload.Length:X} Content={BitConverter.ToString(Payload.Span[..Math.Min(16, Payload.Length)].ToArray()).Replace('-', ' ')}");
+        writer.WriteLine($"{Offset:X8}: PNG{FillText} Length={Payload.Length:X} Content={BitConverter.ToString(Payload.Span[..Math.Min(16, Payload.Length)].ToArray()).Replace('-', ' ')}");
       }
     }
 
@@ -409,7 +485,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: {this.GetType().Name} {BitConverter.ToString(Payload.Span[..Math.Min(16, Payload.Length)].ToArray()).Replace('-', ' ')}");
+        writer.WriteLine($"{Offset:X8}: {this.GetType().Name}{FillText} {BitConverter.ToString(Payload.Span[..Math.Min(16, Payload.Length)].ToArray()).Replace('-', ' ')}");
 
         if (Payload.Length > 16)
         {
@@ -448,7 +524,7 @@ namespace Altaxo.Serialization.Origin.Opju
     /// when the first byte of the payload is a valid tag.
     /// </para>
     /// <para>
-    /// The run of child records is interrupted by two byte breakers, i.e. by <c>C0 FF</c>, <c>C1 FF</c> or <c>BF BF</c>.
+    /// The run of child records is interrupted by the two-byte breaker <c>C1 FF</c>; <c>C0 FF</c> and <c>BF BF</c> are two-byte TLVs.
     /// Behind a breaker there can stand another breaker, a run of bytes introduced by its own byte count (with a byte
     /// count below 0x80), or an ordinary child record.
     /// </para>
@@ -499,7 +575,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: PARENT Tag={Tag:X2} Len={LengthDescription} Children={Children.Count}");
+        writer.WriteLine($"{Offset:X8}: ParentRecord{FillText} Tag={Tag:X2} Len={LengthDescription} Children={Children.Count}");
         DumpSubHeader(writer);
         foreach (var child in Children)
           DumpNested(writer, child, NestedIndent);
@@ -554,6 +630,18 @@ namespace Altaxo.Serialization.Origin.Opju
           subheader = payload.Slice(0, subHeaderLength + 1).ToArray();
         }
 
+        if (!lengthCountsContentExactly && subheader.Length == 8 && subheader[0] == 0x07 && subheader[1] == 0x03)
+          payloadEndOffset = position + (int)declaredLength;
+
+        // The 01 11 subheader identifies graph/axis parents that count the trailing A2 closing byte exactly.
+        // Apply this boundary in ReadParts as well as candidate discovery so direct and fill parsing agree.
+        if (!lengthCountsContentExactly && subheader.Length == 2 && subheader[0] == 0x01 && subheader[1] == 0x11)
+        {
+          int exactEnd = position + (int)declaredLength;
+          if (exactEnd <= data.Length && data[exactEnd - 1] == 0xA2)
+            payloadEndOffset = exactEnd;
+        }
+
         // Children are parsed within the proven parent boundary. Window descriptions may end in an opaque region,
         // which is retained below instead of being mistaken for a child record.
         List<IRecord> children = [];
@@ -561,7 +649,7 @@ namespace Altaxo.Serialization.Origin.Opju
         var behindBreaker = false;
         while (startOfChildren < payloadEndOffset)
         {
-          // The run of child records is interrupted by the two byte breakers C0 FF, C1 FF and BF BF.
+          // The run of child records is interrupted by C1 FF; C0 FF and BF BF are handled as two-byte TLVs.
           // TODO: find out whether these breakers are markers or placeholders
           if (IsTwoByteBreaker(data, startOfChildren))
           {
@@ -583,6 +671,20 @@ namespace Altaxo.Serialization.Origin.Opju
 
           behindBreaker = false;
 
+          if (data[startOfChildren] == 0x9E)
+          {
+            children.Add(new ImplicitLengthTLVRecord { Offset = startOfChildren, Tag = 0x9E, Payload = ReadOnlyMemory<byte>.Empty });
+            ++startOfChildren;
+            continue;
+          }
+
+          if (TryReadExplicitParentTwoByteTLV(data, startOfChildren, payloadEndOffset, out var parentTwoByteRecord))
+          {
+            children.Add(parentTwoByteRecord);
+            startOfChildren = parentTwoByteRecord.NextOffset;
+            continue;
+          }
+
           if (TryReadTwoByteTLVRecord(data, startOfChildren, payloadEndOffset, out var twoByteRecord))
           {
             children.Add(twoByteRecord);
@@ -590,7 +692,29 @@ namespace Altaxo.Serialization.Origin.Opju
             continue;
           }
 
-          if (!IsValidTLVTag(data[startOfChildren]))
+          if (startOfChildren + 2 < payloadEndOffset &&
+              IsValidTLVTag(data[startOfChildren]) && data[startOfChildren] != 0x80 &&
+              data[startOfChildren + 1] >= 0xC0 && data[startOfChildren + 1] <= 0xC3 &&
+              TryReadExplicitParentTwoByteTLV(data, startOfChildren + 1, payloadEndOffset, out _))
+          {
+            children.Add(new ImplicitLengthTLVRecord
+            {
+              Offset = startOfChildren,
+              Tag = data[startOfChildren],
+              Payload = ReadOnlyMemory<byte>.Empty
+            });
+            ++startOfChildren;
+            continue;
+          }
+
+          if (startOfChildren == payloadEndOffset - 1 && IsValidTLVTag(data[startOfChildren]))
+          {
+            children.Add(new ImplicitLengthTLVRecord { Offset = startOfChildren, Tag = data[startOfChildren], Payload = ReadOnlyMemory<byte>.Empty });
+            ++startOfChildren;
+            continue;
+          }
+
+          if (!IsValidParentChildTag(data[startOfChildren]))
           {
             // Some descriptions hold a child with a tag outside the known range, although its length byte frames it
             // exactly. The bytes are kept as an unknown region and the run is resumed behind them, because the rest
@@ -617,7 +741,7 @@ namespace Altaxo.Serialization.Origin.Opju
 
           // A child whose declared length reaches behind the buffer cannot be read as a record.
           var child = startOfChildren + 2 < data.Length && startOfChildren + 2 + data[startOfChildren + 1] <= data.Length
-            ? CreateTLVRecord(data, startOfChildren, byte.MaxValue)
+            ? CreateTLVRecord(data, startOfChildren, byte.MaxValue, allowB3: true)
             : null;
           if (child is null || child.NextOffset > payloadEndOffset)
           {
@@ -663,11 +787,11 @@ namespace Altaxo.Serialization.Origin.Opju
 
         for (int p = from; p + 2 <= payloadEndOffset; ++p)
         {
-          if (!IsValidTLVTag(data[p]) || p + 2 + data[p + 1] > payloadEndOffset)
+          if (!IsValidParentChildTag(data[p]) || p + 2 + data[p + 1] > payloadEndOffset)
             continue;
 
           int run = 0;
-          for (int q = p; q + 2 <= payloadEndOffset && IsValidTLVTag(data[q]) && q + 2 + data[q + 1] <= payloadEndOffset; q += 2 + data[q + 1])
+          for (int q = p; q + 2 <= payloadEndOffset && IsValidParentChildTag(data[q]) && q + 2 + data[q + 1] <= payloadEndOffset; q += 2 + data[q + 1])
             ++run;
 
           if (run > longestRun)
@@ -761,7 +885,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: WINDOW Tag={Tag:X2} Len={LengthDescription} Name=\"{Name}\" Children={Children.Count}");
+        writer.WriteLine($"{Offset:X8}: WINDOW{FillText} Tag={Tag:X2} Len={LengthDescription} Name=\"{Name}\" Children={Children.Count}");
         DumpSubHeader(writer);
         foreach (var child in Children)
           DumpNested(writer, child, NestedIndent);
@@ -862,7 +986,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: SHEETNAME Window={WindowName} Sheet={SheetNumber} Columns={ColumnCount} Name=\"{Name}\"");
+        writer.WriteLine($"{Offset:X8}: SHEETNAME{FillText} Window={WindowName} Sheet={SheetNumber} Columns={ColumnCount} Name=\"{Name}\"");
       }
     }
 
@@ -893,6 +1017,23 @@ namespace Altaxo.Serialization.Origin.Opju
       public override string IntermediateDump =>
         $"GRAPHCOMPRESSEDSETTINGS CompressedLength={CompressedData.Length:X} UncompressedLength={UncompressedLength:X} NextOffset={NextOffset:X8}";
     }
+
+    /// <summary>A length-delimited LZ4 page containing an image window's media object.</summary>
+    public sealed record ImageMediaPageRecord : UnknownRegionRecord
+    {
+      /// <summary>Gets the advertised decompressed byte count.</summary>
+      public required uint UncompressedLength { get; init; }
+
+      /// <summary>Gets the compressed LZ4 block.</summary>
+      public required ReadOnlyMemory<byte> CompressedData { get; init; }
+
+      /// <inheritdoc/>
+      public override string IntermediateDump =>
+        $"IMAGEMEDIAPAGE CompressedLength={CompressedData.Length:X} UncompressedLength={UncompressedLength:X} NextOffset={NextOffset:X8}";
+    }
+
+    /// <summary>A fixed prefix before a worksheet page parent whose declared length is proven by its boundary.</summary>
+    public sealed record WorksheetPagePrefixRecord : UnknownRegionRecord;
 
     /// <summary>The fixed worksheet page trailer preceding the separator and column designations.</summary>
     public sealed record PageTrailer : UnknownRegionRecord;
@@ -962,7 +1103,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: {this.GetType().Name} {BitConverter.ToString(Payload.Span[..Math.Min(16, Payload.Length)].ToArray()).Replace('-', ' ')}");
+        writer.WriteLine($"{Offset:X8}: {this.GetType().Name}{FillText} {BitConverter.ToString(Payload.Span[..Math.Min(16, Payload.Length)].ToArray()).Replace('-', ' ')}");
 
         if (Payload.Length > 16)
         {
@@ -1007,7 +1148,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: NOTE Tag={Tag:X2} Length={Payload.Length:X2} Name=\"{Name}\" Text=\"{Text}\"");
+        writer.WriteLine($"{Offset:X8}: NOTE{FillText} Tag={Tag:X2} Length={Payload.Length:X2} Name=\"{Name}\" Text=\"{Text}\"");
       }
     }
 
@@ -1041,7 +1182,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: RESULTSLOG Tag={Tag:X2} Length={Payload.Length:X2} Name=\"{Name}\" Text=\"{Text}\"");
+        writer.WriteLine($"{Offset:X8}: RESULTSLOG{FillText} Tag={Tag:X2} Length={Payload.Length:X2} Name=\"{Name}\" Text=\"{Text}\"");
       }
     }
 
@@ -1096,7 +1237,7 @@ namespace Altaxo.Serialization.Origin.Opju
       /// <param name="writer">The writer.</param>
       public override void Dump(TextWriter writer)
       {
-        writer.WriteLine($"{Offset:X8}: PROJECTTREE DeclaredLength={DeclaredLength:X} Content={Offset + 5:X8}..{NextOffset:X8}");
+        writer.WriteLine($"{Offset:X8}: PROJECTTREE{FillText} DeclaredLength={DeclaredLength:X} Content={Offset + 5:X8}..{NextOffset:X8}");
       }
     }
 

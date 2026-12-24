@@ -1,0 +1,118 @@
+{
+  "project": "OneBookOneSheetTwoColumns.opju",
+  "folders": [
+    "/OneBookOneSheetTwoColumns/",
+    "/OneBookOneSheetTwoColumns/\u00DCberlingen/",
+    "/OneBookOneSheetTwoColumns/M\u00FCnchen/",
+    "/OneBookOneSheetTwoColumns/\u00DCberlingen 2/",
+    "/OneBookOneSheetTwoColumns/M\u00FCnchen 2/",
+    "/OneBookOneSheetTwoColumns/M\u00FCnchen 2/\u00C4sund/",
+    "/OneBookOneSheetTwoColumns/M\u00FCnchen 2/M\u00FCnchen/",
+    "/OneBookOneSheetTwoColumns/M\u00FCnchen 2/M\u00FCnchen/\u00C4sund/",
+    "/OneBookOneSheetTwoColumns/M\u00FCnchen 2/M\u00FCnchen/\u00C4sund/\u00D6hren/",
+    "/OneBookOneSheetTwoColumns/M\u00FCnchen 2/\u00DCberlingen/",
+    "/OneBookOneSheetTwoColumns/M\u00FCnchen 2/\u00DCberlingen/\u00D6\u00DFburg/",
+    "/OneBookOneSheetTwoColumns/M\u00FCnchen 2/\u00DCberlingen/\u00DCberlingen/",
+    "/OneBookOneSheetTwoColumns/\u00DCberlingen 3/"
+  ],
+  "windows": [
+    {
+      "name": "Book1",
+      "longName": "",
+      "folder": "/OneBookOneSheetTwoColumns/M\u00FCnchen 2/\u00DCberlingen/\u00DCberlingen/",
+      "created": "12.11.2026 17:57:38",
+      "modified": "12.11.2026 17:58:33",
+      "comment": "",
+      "typeCode": 2,
+      "type": "workbook",
+      "sheets": [
+        {
+          "name": "\u00C4nderung",
+          "longName": "",
+          "comment": "",
+          "rows": 6,
+          "columnCount": 2,
+          "columns": [
+            {
+              "shortName": "A",
+              "longName": "",
+              "units": "",
+              "comments": "In sheet 1",
+              "index": 0,
+              "dataset": "Book1_A",
+              "range": "[Book1]\u00C4nderung!Col(A)",
+              "rows": 6,
+              "width": 31,
+              "visible": true,
+              "designation": "X",
+              "designationCode": 3,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                1,
+                2,
+                3,
+                "A",
+                "B",
+                "C"
+              ],
+              "isCategorical": false
+            },
+            {
+              "shortName": "B",
+              "longName": "",
+              "units": "",
+              "comments": "In sheet 1",
+              "index": 1,
+              "dataset": "Book1_B",
+              "range": "[Book1]\u00C4nderung!Col(B)",
+              "rows": 6,
+              "width": 17,
+              "visible": true,
+              "designation": "Y",
+              "designationCode": 0,
+              "format": "TextNumeric",
+              "dataFormatCode": 9,
+              "numericDataType": null,
+              "displayFormat": "Decimal",
+              "displayFormatCode": 0,
+              "customDisplay": "",
+              "digitMode": "DIGITMODE_FREE",
+              "digits": 0,
+              "evenSampling": "",
+              "formula": "",
+              "formulaRange": "",
+              "formulaScript": "",
+              "pythonFormula": "",
+              "formulaRecalculateCode": 0,
+              "mirrorSource": "",
+              "firstRows": [
+                4,
+                5,
+                6,
+                "D",
+                "E",
+                "F"
+              ],
+              "isCategorical": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "looseDatasets": []
+}

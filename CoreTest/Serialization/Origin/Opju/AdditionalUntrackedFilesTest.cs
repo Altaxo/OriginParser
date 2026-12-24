@@ -36,7 +36,7 @@ namespace Altaxo.Serialization.Origin.Opju
     [Fact]
     public void Test_AdditionalFilesReadable_SizeLimited_StopAtFirstException()
     {
-      const int maxSizeToTest = 256 * 1024;
+      const int maxSizeToTest = 300 * 1024;
 
       void TestFolder(DirectoryInfo folder)
       {

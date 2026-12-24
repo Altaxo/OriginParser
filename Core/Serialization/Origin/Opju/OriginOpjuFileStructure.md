@@ -8,7 +8,7 @@ The structures described here are based primarily on format `4.3683` fixtures, w
 
 Several byte-level conventions recur:
 
-- Many records use a tag, a length, and a payload (TLV-style framing). Tags are generally in the `0x80`–`0xA9` range, but a tag alone does not establish a record's meaning.
+- Many records use a tag, a length, and a payload (TLV-style framing). Tags are generally in the `0x80`–`0xAF` range, but a tag alone does not establish a record's meaning.
 - Parent records contain a sub-header followed by nested child records. Their length convention differs from a plain TLV record, and window descriptions use a named form with their own boundary convention.
 - Other blocks use variable-length byte counts, fixed markers, or a terminating `0x0A` byte. Text is commonly UTF-8 and often includes a terminating NUL that is included in its byte count.
 - Zero-filled runs and separator markers occur between sections and records.
